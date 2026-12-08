@@ -215,3 +215,42 @@ export function renderBarrelFile({
 
   return `${header}\n${importsBlock}export const icons = ${mapBody}${tail}`;
 }
+
+const DTS_MODULE_BODY =
+  "  import type { ComponentType, SVGProps } from 'react';\n  const Icon: ComponentType<SVGProps<SVGSVGElement>>;\n  export default Icon;";
+
+export function renderDtsFile({
+  refs,
+  prefix,
+  header,
+}: {
+  refs: readonly IconRef[];
+  prefix: string;
+  header: string;
+}): string {
+  const esc = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const base = esc(prefix.replace(/\/+$/, ''));
+  const seen = new Set<string>();
+  const unique: IconRef[] = [];
+
+  for (const ref of refs) {
+    const key = `${ref.set}/${ref.name}`;
+
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    unique.push(ref);
+  }
+
+  unique.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+
+  const blocks: string[] = [];
+
+  for (const ref of unique) {
+    blocks.push(`declare module '${base}/${esc(ref.set)}/${esc(ref.name)}' {\n${DTS_MODULE_BODY}\n}`);
+  }
+
+  blocks.push(`declare module '${base}/*' {\n${DTS_MODULE_BODY}\n}`);
+
+  return `${header}\n\n${blocks.join('\n\n')}\n`;
+}

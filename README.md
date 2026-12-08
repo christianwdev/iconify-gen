@@ -12,8 +12,9 @@ Import icons directly from `~icons/<set>/<name>` just like `unplugin-icons`, wit
 - **Custom local SVGs & optional API fallback:** Map local `.svg` directories via `customCollections`, or enable `fetch: true` (`--fetch`) to fetch missing icon sets once from `api.iconify.design` and stay 100% offline thereafter.
 - **Dynamic & CMS-driven icons:** Pin icons that aren't statically imported via `include` and emit an optional typed `barrel` (`icons`, `IconName`, `getIcon`) for runtime lookups.
 - **Actionable diagnostics:** Errors for typos, missing custom SVGs, or missing icon sets report the exact importing `file:line` with `"Did you mean?"` fuzzy suggestions.
-- **Auto-pruned & CI-checked:** Removed icon imports are automatically deleted; `--check` fails CI if generated icons drift.
-- **Auto-sync in dev:** Drop-in Next.js config wrapper (`iconify-gen/next`), Vite plugin (`iconify-gen/vite`), or `--watch` CLI.
+- **TypeScript autocomplete & zero red squiggles:** Enable `dts: true` (`--dts`) to emit ambient module declarations for used icons, custom SVGs, and a `~icons/*` wildcard fallback.
+- **Auto-pruned & CI-checked:** Removed icon imports are automatically deleted; `--check` fails CI if generated icons or `.d.ts` declarations drift.
+- **Auto-sync in dev & one-command setup:** Run `iconify-gen init` to configure `tsconfig.json` and `iconify-gen.config.json`, then pair with Next.js (`iconify-gen/next`), Vite (`iconify-gen/vite`), or `--watch`.
 
 ## Install
 
@@ -23,7 +24,15 @@ bun add -d iconify-gen @iconify-json/mdi
 npm i -D iconify-gen @iconify-json/mdi
 ```
 
-Add the path alias to `tsconfig.json`:
+Run `iconify-gen init` to detect your framework (Next.js / Vite), add the path alias to `tsconfig.json` (preserving comments and existing paths), and create `iconify-gen.config.json`:
+
+```bash
+npx iconify-gen init --dts
+```
+
+`init` is non-interactive and idempotent (safe to re-run or pass `--yes` in scripts). Supported flags: `--src`, `--out`, `--prefix`, `--format tsx|jsx`, `--dts [path]`, and `--yes`.
+
+Or add the path alias to `tsconfig.json` manually:
 
 ```json
 {
@@ -85,6 +94,22 @@ export function Header() {
 ```
 
 You can also pass custom collections on the CLI with `--custom brand=./src/assets/svg`.
+
+## Ambient TypeScript declarations (`dts` / `--dts`)
+
+Enable `dts: true` in config (or pass `--dts` / `--dts path/to/iconify-gen.d.ts` on the CLI) to emit an ambient `.d.ts` file (default: `<outDir>/iconify-gen.d.ts`):
+
+```bash
+npx iconify-gen --dts
+# or write to a custom path
+npx iconify-gen --dts ./src/types/iconify-gen.d.ts
+```
+
+The generated file declares:
+- Exact `declare module '~icons/<set>/<name>'` entries for every used icon and every `.svg` file in configured `customCollections`.
+- A wildcard `declare module '~icons/*'` fallback returning `ComponentType<SVGProps<SVGSVGElement>>`, preventing red squiggles while typing a new icon import before the watcher writes it.
+
+The declaration file is verified by `--check` (failing CI if missing or stale) and is never pruned as an unused icon component.
 
 ## Dynamic / CMS-driven icons (`include` & `barrel`)
 
@@ -210,8 +235,14 @@ export default defineConfig({
 ### CLI & CI
 
 ```bash
+# Detect project setup, configure tsconfig.json paths, and write iconify-gen.config.json
+npx iconify-gen init --dts
+
 # Generate and prune icons once
 npx iconify-gen
+
+# Generate icons and ambient TypeScript declarations
+npx iconify-gen --dts
 
 # Fetch missing sets from api.iconify.design when not installed locally
 npx iconify-gen --fetch
@@ -228,7 +259,7 @@ npx iconify-gen --include mdi:home --include mdi:bell --barrel
 # Watch for changes
 npx iconify-gen --watch
 
-# Verify generated icons are up to date in CI
+# Verify generated icons (and .d.ts when enabled) are up to date in CI
 npx iconify-gen --check
 
 # List used icons grouped by set (status, import count, disk size, unused files)
@@ -319,6 +350,7 @@ JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) con
   "prefix": "~icons",
   "format": "tsx",
   "renderMode": "jsx",
+  "dts": true,
   "scale": 1,
   "sizeMode": "square",
   "forwardRef": false,
@@ -347,6 +379,7 @@ JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) con
 | `prefix` | `"~icons"` | Import path prefix to scan |
 | `format` | `"tsx"` | Output format (`"tsx"` with `SVGProps<SVGSVGElement>` or `"jsx"`) |
 | `renderMode` | `"jsx"` | `"jsx"` for real JSX SVG elements, or `"raw"` for `dangerouslySetInnerHTML` |
+| `dts` | `false` | Emit ambient `.d.ts` declarations (`true` → `<outDir>/iconify-gen.d.ts`, or a custom file path) |
 | `defaultProps` | `{}` | Default attributes emitted on `<svg>` before `{...props}` (caller props override defaults) |
 | `scale` | `1` | Scale multiplier for icon dimensions in `em` (e.g. `1.25` → `1.25em`) |
 | `sizeMode` | `"square"` | `"square"` (`width === height`) or `"aspect"` (preserve `viewBox` aspect ratio) |
@@ -357,7 +390,7 @@ JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) con
 | `include` | `[]` | Static list of icons (`"set:name"` or `"set/name"`) to always generate and never prune |
 | `barrel` | `false` | Emit a typed barrel (`true` for `<outDir>/index.ts\|js`, or a custom file path) |
 | `transformSvg` | `undefined` | `(svg, { set, name, source }) => string \| Promise<string>` hook run on the SVG body before JSX emit (`source` is `'local' \| 'fetch' \| 'custom'`) |
-| `check` | `false` | Check for missing/changed/unused icons without writing |
+| `check` | `false` | Check for missing/changed/unused icons and stale `.d.ts` without writing |
 
 ## License
 

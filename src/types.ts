@@ -60,6 +60,7 @@ export type IconifyGenOptions = {
   barrel?: boolean | string;
   ignore?: string[];
   header?: string;
+  dts?: boolean | string;
   transformSvg?: SvgTransform;
 };
 
@@ -82,6 +83,7 @@ export type ResolvedIconifyGenOptions = {
   barrel: string | null;
   ignore: Set<string>;
   header: string;
+  dts: string | null;
   transformSvg?: SvgTransform;
 };
 
@@ -94,6 +96,8 @@ export type GenerateIconsResult = {
   outOfDate: boolean;
   icons: IconRef[];
   barrel?: BarrelStatus;
+  dtsPath?: string;
+  dtsWritten?: boolean;
 };
 
 export type IconSourceType = 'local' | 'custom' | 'remote';

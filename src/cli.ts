@@ -8,16 +8,19 @@ import {
   inspectIcons,
   watchIcons,
 } from './generator.js';
+import { formatInitSummary, initProject } from './init.js';
 import type { IconFormat, IconifyGenOptions, RenderMode, SizeMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
 
 Usage:
   iconify-gen [options]
+  iconify-gen init [options]
   iconify-gen list [options]
 
 Commands:
   (default)           Scan source files, generate missing/changed icons, and prune unused ones
+  init                Detect project setup, configure tsconfig.json paths, and write iconify-gen.config.json
   list                List used icons grouped by set with status, import counts, and disk sizes
 
 Options:
@@ -34,7 +37,8 @@ Options:
   --custom <set=dir>         Map a custom icon set prefix to a local SVG directory (repeatable)
   --include <set:name>       Always generate an icon even without a static import (repeatable)
   --barrel [path]            Emit a typed barrel file with icons map & IconName (default: <outDir>/index.ts|js)
-  --check                    Verify generated icons are up to date without writing (CI mode)
+  --dts [path]               Generate ambient TypeScript declarations (default: <outDir>/iconify-gen.d.ts)
+  --check                    Verify generated icons and declarations are up to date without writing (CI mode)
   --watch                    Watch source directories and regenerate on changes
   --stats                    Show summary stats (per-set breakdown, footprint, largest icons, sync status)
   --files                    Show importing source file paths for each icon (with "list")
@@ -43,25 +47,132 @@ Options:
   -h, --help                 Show this help message
 `;
 
+const INIT_HELP = `iconify-gen init — Configure iconify-gen in the current project
+
+Usage:
+  iconify-gen init [options]
+
+Options:
+  --src <dir>         Source directory to scan (repeatable, default: auto-detected or src)
+  --out <dir>         Output directory for generated icons (default: <src>/icons)
+  --prefix <prefix>   Import prefix to match (default: ~icons)
+  --format <tsx|jsx>  Output component format (default: tsx)
+  --dts [path]        Enable ambient TypeScript declarations in config
+  -y, --yes           Accept defaults without prompting (non-interactive)
+  --quiet             Suppress summary output
+  -h, --help          Show this help message
+`;
+
+const COMMON_FLAG_CONFIG = {
+  src: { type: 'string', multiple: true },
+  out: { type: 'string' },
+  prefix: { type: 'string' },
+  format: { type: 'string' },
+  quiet: { type: 'boolean', default: false },
+  help: { type: 'boolean', short: 'h', default: false },
+} as const;
+
+const parseDtsValue = (v: string): boolean | string => (v === '' || v === 'true' ? true : v === 'false' ? false : v);
+
+function extractDtsArg(args: string[]): { remainingArgs: string[]; dts?: boolean | string } {
+  const remainingArgs: string[] = [];
+  let dts: boolean | string | undefined;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+
+    if (arg === '--') {
+      remainingArgs.push(...args.slice(i));
+      break;
+    }
+
+    if (arg === '--no-dts') {
+      dts = false;
+    } else if (arg === '--dts') {
+      const next = args[i + 1];
+      dts = next !== undefined && !next.startsWith('-') ? ((i += 1), parseDtsValue(next)) : true;
+    } else if (arg.startsWith('--dts=')) {
+      dts = parseDtsValue(arg.slice('--dts='.length));
+    } else {
+      remainingArgs.push(arg);
+    }
+  }
+
+  return { remainingArgs, dts };
+}
+
+function buildBaseOptions({
+  values,
+  dts,
+}: {
+  values: { src?: string[]; out?: string; prefix?: string; format?: string };
+  dts?: boolean | string;
+}): IconifyGenOptions {
+  const options: IconifyGenOptions = {};
+
+  if (values.src?.length) options.src = values.src.length === 1 ? values.src[0] : values.src;
+  if (values.out) options.outDir = values.out;
+  if (values.prefix) options.prefix = values.prefix;
+  if (dts !== undefined) options.dts = dts;
+
+  if (values.format !== undefined) {
+    if (values.format !== 'tsx' && values.format !== 'jsx') {
+      console.error(`Invalid --format "${values.format}". Expected "tsx" or "jsx".`);
+      process.exit(1);
+    }
+
+    options.format = values.format as IconFormat;
+  }
+
+  return options;
+}
+
 async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
+  const isInit = rawArgs[0] === 'init';
+  const { remainingArgs: afterDts, dts } = extractDtsArg(isInit ? rawArgs.slice(1) : rawArgs);
+
+  if (isInit) {
+    try {
+      const { values } = parseArgs({
+        args: afterDts,
+        options: { ...COMMON_FLAG_CONFIG, yes: { type: 'boolean', short: 'y', default: false } },
+        strict: true,
+      });
+
+      if (values.help) {
+        console.log(INIT_HELP);
+        return;
+      }
+
+      const result = initProject({ ...buildBaseOptions({ values, dts }), yes: values.yes });
+
+      if (!values.quiet) console.log(formatInitSummary(result));
+    } catch (error) {
+      console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+
+    return;
+  }
+
   const normalizedArgs: string[] = [];
   let barrel: boolean | string | undefined;
 
-  for (let i = 0; i < rawArgs.length; i += 1) {
-    const arg = rawArgs[i]!;
+  for (let i = 0; i < afterDts.length; i += 1) {
+    const arg = afterDts[i]!;
 
     if (arg === '--') {
-      normalizedArgs.push(...rawArgs.slice(i));
+      normalizedArgs.push(...afterDts.slice(i));
       break;
     }
 
     if (arg === '--barrel' || arg.startsWith('--barrel=')) {
-      const next = rawArgs[i + 1];
+      const next = afterDts[i + 1];
       const raw = arg.startsWith('--barrel=')
         ? arg.slice('--barrel='.length)
         : next && !next.startsWith('-') && next !== 'list'
-          ? rawArgs[++i]!
+          ? afterDts[++i]!
           : 'true';
       barrel = raw === '' || raw === 'true' ? true : raw === 'false' ? false : raw;
       continue;
@@ -76,10 +187,7 @@ async function main(): Promise<void> {
     parsed = parseArgs({
       args: normalizedArgs,
       options: {
-        src: { type: 'string', multiple: true },
-        out: { type: 'string' },
-        prefix: { type: 'string' },
-        format: { type: 'string' },
+        ...COMMON_FLAG_CONFIG,
         raw: { type: 'boolean', default: false },
         scale: { type: 'string' },
         'size-mode': { type: 'string' },
@@ -93,8 +201,6 @@ async function main(): Promise<void> {
         stats: { type: 'boolean', default: false },
         files: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
-        quiet: { type: 'boolean', default: false },
-        help: { type: 'boolean', short: 'h', default: false },
       },
       allowPositionals: true,
       strict: true,
@@ -108,7 +214,6 @@ async function main(): Promise<void> {
 
   if (values.help) {
     console.log(HELP);
-
     return;
   }
 
@@ -117,9 +222,7 @@ async function main(): Promise<void> {
   if (positionals.length === 1 && positionals[0] === 'list') {
     command = 'list';
   } else if (positionals.length > 0) {
-    console.error(
-      `[iconify-gen] Unknown command "${positionals.join(' ')}". Run "iconify-gen --help" for usage.`,
-    );
+    console.error(`[iconify-gen] Unknown command "${positionals.join(' ')}". Run "iconify-gen --help" for usage.`);
     process.exit(1);
   }
 
@@ -135,24 +238,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const options: IconifyGenOptions = {};
-
-  if (values.src && values.src.length > 0) {
-    options.src = values.src.length === 1 ? values.src[0] : values.src;
-  }
-
-  if (values.out) options.outDir = values.out;
-
-  if (values.prefix) options.prefix = values.prefix;
-
-  if (values.format !== undefined) {
-    if (values.format !== 'tsx' && values.format !== 'jsx') {
-      console.error(`Invalid --format "${values.format}". Expected "tsx" or "jsx".`);
-      process.exit(1);
-    }
-
-    options.format = values.format as IconFormat;
-  }
+  const options = buildBaseOptions({ values, dts });
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
 
@@ -175,10 +261,9 @@ async function main(): Promise<void> {
 
   if (values['current-color']) options.currentColor = true;
   if (values['forward-ref']) options.forwardRef = true;
-
   if (values.fetch) options.fetch = true;
 
-  if (values.custom && values.custom.length > 0) {
+  if (values.custom?.length) {
     const customCollections: Record<string, string> = {};
 
     for (const entry of values.custom) {
@@ -256,6 +341,7 @@ async function main(): Promise<void> {
         result.written + result.pruned > 0 && `${result.written} missing/changed, ${result.pruned} unused`,
         result.barrel === 'written' && 'barrel missing/changed',
         result.barrel === 'removed' && 'barrel unused',
+        result.dtsWritten && 'declarations (.d.ts) missing/stale',
       ].filter(Boolean);
 
       console.error(`Icons are out of date: ${details.join(', ')}. Run "iconify-gen" to sync.`);

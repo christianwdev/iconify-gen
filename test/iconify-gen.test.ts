@@ -12,19 +12,24 @@ import {
   damerauLevenshteinDistance,
   DEFAULT_HEADER,
   defineConfig,
+  detectProjectSetup,
   extractIconRefsFromSource,
   formatBytes,
   formatIconLocations,
   formatInspectList,
+  formatInitSummary,
   formatInspectStats,
   formatSummary,
   generateIcons,
+  initProject,
   inspectIcons,
   loadConfig,
   loadConfigAsync,
   normalizeSvgCurrentColor,
   parseIconRef,
+  parseJsonc,
   renderBarrelFile,
+  renderDtsFile,
   renderIconFile,
   resolveOptionsAsync,
   scanFileForIcons,
@@ -33,6 +38,7 @@ import {
   suggestIconNames,
   svgBodyToJsx,
   toComponentName,
+  updateTsConfigPaths,
   watchIcons,
 } from '../src/index.js';
 import type { InspectIconsResult } from '../src/index.js';
@@ -2907,5 +2913,488 @@ describe('inspectIcons & CLI inspection (list / --stats / --json)', () => {
     const listWithWatch = spawnSync(process.execPath, [cliPath, 'list', '--watch'], { cwd: root, encoding: 'utf8' });
     assert.equal(listWithWatch.status, 1);
     assert.ok(listWithWatch.stderr.includes('--watch'));
+  });
+});
+
+describe('ambient TypeScript declarations (dts)', () => {
+  function typecheckWithReactStub(root: string, files: string[]): string[] {
+    const reactStubPath = join(root, 'react-stub.d.ts');
+    writeFileSync(
+      reactStubPath,
+      `
+declare global {
+  interface SVGSVGElement {}
+}
+declare module 'react' {
+  export type SVGProps<T> = {
+    className?: string;
+    width?: number | string;
+    height?: number | string;
+    'aria-hidden'?: boolean;
+  };
+  export type ComponentType<P = {}> = (props: P) => unknown;
+}
+`,
+    );
+
+    const program = ts.createProgram([reactStubPath, ...files], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      noEmit: true,
+      isolatedModules: true,
+      verbatimModuleSyntax: true,
+      skipLibCheck: true,
+      types: [],
+    });
+
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+
+    return diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+  }
+
+  it('generates valid ambient .d.ts declarations for used icons, custom SVGs, and wildcard fallback', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'assets', 'svg');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(join(svgDir, 'logo.svg'), '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>');
+    writeFileSync(join(svgDir, 'badge-star.svg'), '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>');
+    writeFileSync(join(svgDir, 'README.md'), 'not an svg');
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Logo from '~icons/brand/logo';
+      `,
+    );
+
+    const result = await generateIcons({
+      cwd: root,
+      dts: true,
+      customCollections: { brand: './assets/svg' },
+    });
+
+    const expectedDtsPath = join(root, 'src', 'icons', 'iconify-gen.d.ts');
+    assert.equal(result.dtsPath, expectedDtsPath);
+    assert.equal(result.dtsWritten, true);
+    assert.equal(result.outOfDate, true);
+    assert.equal(existsSync(expectedDtsPath), true);
+
+    const dtsSource = readFileSync(expectedDtsPath, 'utf8');
+    assert.ok(dtsSource.startsWith(DEFAULT_HEADER));
+    assert.ok(dtsSource.includes("declare module '~icons/brand/badge-star'"));
+    assert.ok(dtsSource.includes("declare module '~icons/brand/logo'"));
+    assert.ok(dtsSource.includes("declare module '~icons/mdi/home'"));
+    assert.ok(dtsSource.includes("declare module '~icons/*'"));
+    assert.ok(dtsSource.includes('ComponentType<SVGProps<SVGSVGElement>>'));
+    assert.ok(formatSummary(result).includes('d.ts updated'));
+
+    // Validate with TypeScript compiler: exact used, exact unimported custom SVG, and wildcard fallback
+    const consumerValid = join(root, 'src', 'consumer-valid.ts');
+    writeFileSync(
+      consumerValid,
+      `
+import type { ComponentType, SVGProps } from 'react';
+import HomeIcon from '~icons/mdi/home';
+import BadgeStarIcon from '~icons/brand/badge-star';
+import FutureIcon from '~icons/mdi/not-generated-yet';
+
+const a: ComponentType<SVGProps<SVGSVGElement>> = HomeIcon;
+const b: ComponentType<SVGProps<SVGSVGElement>> = BadgeStarIcon;
+const c: ComponentType<SVGProps<SVGSVGElement>> = FutureIcon;
+
+a({ className: 'h-4 w-4', 'aria-hidden': true });
+b({ width: 24, height: 24 });
+c({ className: 'pending' });
+`,
+    );
+
+    const validErrors = typecheckWithReactStub(root, [expectedDtsPath, consumerValid]);
+    assert.deepEqual(validErrors, []);
+
+    // Verify types are actually strict (not any) by checking an invalid prop fails typecheck
+    const consumerInvalid = join(root, 'src', 'consumer-invalid.ts');
+    writeFileSync(
+      consumerInvalid,
+      `
+import FutureIcon from '~icons/mdi/not-generated-yet';
+FutureIcon({ definitelyInvalidProp: 123 });
+`,
+    );
+
+    const invalidErrors = typecheckWithReactStub(root, [expectedDtsPath, consumerInvalid]);
+    assert.ok(invalidErrors.length > 0, 'Expected invalid SVG prop to fail TypeScript typecheck');
+  });
+
+  it('supports custom dts path, --check drift detection, and never prunes .d.ts files', async () => {
+    const root = createTempProject();
+    const appFile = join(root, 'src', 'App.tsx');
+    const customDtsPath = join(root, 'src', 'types', 'icons.d.ts');
+
+    writeFileSync(appFile, "import Home from '@icons/mdi/home';\n");
+
+    // Check fails before generation without writing files
+    const checkBefore = await generateIcons({
+      cwd: root,
+      prefix: '@icons',
+      dts: 'src/types/icons.d.ts',
+      check: true,
+    });
+    assert.equal(checkBefore.outOfDate, true);
+    assert.equal(checkBefore.dtsWritten, true);
+    assert.equal(existsSync(customDtsPath), false);
+
+    // Generate icons + dts
+    const gen = await generateIcons({
+      cwd: root,
+      prefix: '@icons',
+      dts: 'src/types/icons.d.ts',
+    });
+    assert.equal(gen.written, 1);
+    assert.equal(gen.dtsWritten, true);
+    assert.equal(gen.dtsPath, customDtsPath);
+    assert.ok(readFileSync(customDtsPath, 'utf8').includes("declare module '@icons/mdi/home'"));
+    assert.ok(readFileSync(customDtsPath, 'utf8').includes("declare module '@icons/*'"));
+
+    // Check passes when everything is up to date
+    const checkClean = await generateIcons({
+      cwd: root,
+      prefix: '@icons',
+      dts: 'src/types/icons.d.ts',
+      check: true,
+    });
+    assert.equal(checkClean.outOfDate, false);
+    assert.equal(checkClean.dtsWritten, false);
+
+    // Tamper with .d.ts -> check fails even though icon files are unchanged
+    writeFileSync(customDtsPath, '// stale\n');
+    const checkStale = await generateIcons({
+      cwd: root,
+      prefix: '@icons',
+      dts: 'src/types/icons.d.ts',
+      check: true,
+    });
+    assert.equal(checkStale.written, 0);
+    assert.equal(checkStale.pruned, 0);
+    assert.equal(checkStale.dtsWritten, true);
+    assert.equal(checkStale.outOfDate, true);
+    assert.equal(readFileSync(customDtsPath, 'utf8'), '// stale\n');
+
+    // Also test default in-outDir dts is never pruned even when 0 icons remain
+    const defaultDtsPath = join(root, 'src', 'icons', 'iconify-gen.d.ts');
+    await generateIcons({ cwd: root, prefix: '@icons', dts: true });
+    assert.equal(existsSync(defaultDtsPath), true);
+
+    writeFileSync(appFile, 'export const Empty = () => null;\n');
+    const pruned = await generateIcons({ cwd: root, prefix: '@icons', dts: true });
+    assert.equal(pruned.pruned, 1);
+    assert.equal(pruned.total, 0);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
+    assert.equal(existsSync(defaultDtsPath), true);
+    const updatedDts = readFileSync(defaultDtsPath, 'utf8');
+    assert.equal(updatedDts.includes("declare module '@icons/mdi/home'"), false);
+    assert.ok(updatedDts.includes("declare module '@icons/*'"));
+  });
+
+  it('updates .d.ts incrementally in createIncrementalSyncer and ignores self-events', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'svg');
+    mkdirSync(svgDir, { recursive: true });
+    const appFile = join(root, 'src', 'App.tsx');
+    const dtsPath = join(root, 'src', 'iconify-gen.d.ts');
+
+    writeFileSync(appFile, "import Home from '~icons/mdi/home';\n");
+
+    const syncer = createIncrementalSyncer({
+      cwd: root,
+      dts: 'src/iconify-gen.d.ts',
+      customCollections: { brand: './svg' },
+    });
+
+    const first = await syncer.fullSync();
+    assert.equal(first.dtsWritten, true);
+    assert.equal(first.dtsPath, dtsPath);
+    assert.ok(readFileSync(dtsPath, 'utf8').includes("declare module '~icons/mdi/home'"));
+
+    // Event for the generated dts file itself is ignored
+    const selfRes = await syncer.syncPaths([dtsPath]);
+    assert.equal(selfRes.dtsWritten, false);
+    assert.equal(selfRes.outOfDate, false);
+
+    // Adding a custom SVG updates dts even before any source file imports it
+    const newSvg = join(svgDir, 'spark.svg');
+    writeFileSync(newSvg, '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>');
+    const svgRes = await syncer.syncPaths([newSvg]);
+    assert.equal(svgRes.written, 0);
+    assert.equal(svgRes.dtsWritten, true);
+    assert.ok(readFileSync(dtsPath, 'utf8').includes("declare module '~icons/brand/spark'"));
+
+    // Adding a new icon import updates dts
+    writeFileSync(appFile, "import Home from '~icons/mdi/home';\nimport Check from '~icons/mdi/check';\n");
+    const addRes = await syncer.syncPaths([appFile]);
+    assert.equal(addRes.written, 1);
+    assert.equal(addRes.dtsWritten, true);
+    assert.ok(readFileSync(dtsPath, 'utf8').includes("declare module '~icons/mdi/check'"));
+  });
+
+  it('renderDtsFile deduplicates and sorts icon declarations deterministically', () => {
+    const output = renderDtsFile({
+      refs: [
+        { set: 'mdi', name: 'home' },
+        { set: 'brand', name: 'logo' },
+        { set: 'mdi', name: 'home' },
+      ],
+      prefix: '~icons/',
+      header: DEFAULT_HEADER,
+    });
+
+    const brandIndex = output.indexOf("declare module '~icons/brand/logo'");
+    const mdiIndex = output.indexOf("declare module '~icons/mdi/home'");
+    const wildcardIndex = output.indexOf("declare module '~icons/*'");
+
+    assert.ok(brandIndex > 0);
+    assert.ok(mdiIndex > brandIndex);
+    assert.ok(wildcardIndex > mdiIndex);
+    assert.equal(output.split("declare module '~icons/mdi/home'").length - 1, 1);
+  });
+});
+
+describe('iconify-gen init', () => {
+  it('detects Next.js, Vite, icon packages, and package manager accurately', () => {
+    const nextRoot = createTempProject();
+    rmSync(join(nextRoot, 'src'), { recursive: true, force: true });
+    mkdirSync(join(nextRoot, 'app'), { recursive: true });
+    writeFileSync(
+      join(nextRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: { next: '15.0.0', react: '19.0.0' },
+        devDependencies: { '@iconify-json/lucide': '^1.0.0', '@iconify-json/mdi': '^1.0.0', typescript: '^5.0.0' },
+      }),
+    );
+    writeFileSync(join(nextRoot, 'bun.lock'), '');
+    writeFileSync(join(nextRoot, 'tsconfig.json'), '{}\n');
+
+    const nextDetected = detectProjectSetup(nextRoot);
+    assert.equal(nextDetected.framework, 'next');
+    assert.equal(nextDetected.packageManager, 'bun');
+    assert.equal(nextDetected.hasTsConfig, true);
+    assert.equal(nextDetected.defaultSrc, 'app');
+    assert.deepEqual(nextDetected.iconPackages, ['@iconify-json/lucide', '@iconify-json/mdi']);
+
+    const viteRoot = createTempProject();
+    writeFileSync(join(viteRoot, 'package.json'), JSON.stringify({ devDependencies: { vite: '^6.0.0' } }));
+    writeFileSync(join(viteRoot, 'pnpm-lock.yaml'), '');
+
+    const viteDetected = detectProjectSetup(viteRoot);
+    assert.equal(viteDetected.framework, 'vite');
+    assert.equal(viteDetected.packageManager, 'pnpm');
+    assert.equal(viteDetected.hasTsConfig, false);
+    assert.equal(viteDetected.defaultSrc, 'src');
+  });
+
+  it('preserves comments, formatting, and existing paths when updating tsconfig.json', () => {
+    const root = createTempProject();
+    const tsconfigPath = join(root, 'tsconfig.json');
+    const original = `{
+  // Keep top-level comment
+  "compilerOptions": {
+    "target": "ES2022",
+    /* Keep block comment */
+    "paths": {
+      "@/*": ["./src/*"] // keep inline comment
+    },
+  },
+}
+`;
+    writeFileSync(tsconfigPath, original);
+
+    const first = updateTsConfigPaths({
+      tsconfigPath,
+      cwd: root,
+      prefix: '~icons',
+      outDir: 'src/icons',
+    });
+
+    assert.equal(first.status, 'updated');
+    assert.equal(first.aliasKey, '~icons/*');
+    assert.equal(first.aliasTarget, './src/icons/*');
+
+    const updated = readFileSync(tsconfigPath, 'utf8');
+    assert.ok(updated.includes('// Keep top-level comment'));
+    assert.ok(updated.includes('/* Keep block comment */'));
+    assert.ok(updated.includes('// keep inline comment'));
+
+    const parsed = parseJsonc(updated) as { compilerOptions: { paths: Record<string, string[]> } };
+    assert.deepEqual(parsed.compilerOptions.paths, {
+      '@/*': ['./src/*'],
+      '~icons/*': ['./src/icons/*'],
+    });
+
+    // Re-running is idempotent and does not clobber
+    const second = updateTsConfigPaths({
+      tsconfigPath,
+      cwd: root,
+      prefix: '~icons',
+      outDir: 'src/icons',
+    });
+    assert.equal(second.status, 'unchanged');
+    assert.equal(readFileSync(tsconfigPath, 'utf8'), updated);
+  });
+
+  it('handles tsconfig.json without paths, without compilerOptions, and with baseUrl', () => {
+    // 1. No paths property inside compilerOptions + custom baseUrl
+    const root1 = createTempProject();
+    const ts1 = join(root1, 'tsconfig.json');
+    writeFileSync(ts1, '{\n  "compilerOptions": {\n    "baseUrl": "./src",\n    "strict": true\n  }\n}\n');
+
+    const res1 = updateTsConfigPaths({ tsconfigPath: ts1, cwd: root1, prefix: '~icons', outDir: 'src/icons' });
+    assert.equal(res1.status, 'updated');
+    assert.equal(res1.aliasTarget, './icons/*');
+    const parsed1 = parseJsonc(readFileSync(ts1, 'utf8')) as { compilerOptions: { paths: Record<string, string[]> } };
+    assert.deepEqual(parsed1.compilerOptions.paths, { '~icons/*': ['./icons/*'] });
+
+    // 2. Empty object {}
+    const root2 = createTempProject();
+    const ts2 = join(root2, 'tsconfig.json');
+    writeFileSync(ts2, '{}\n');
+
+    const res2 = updateTsConfigPaths({ tsconfigPath: ts2, cwd: root2, prefix: '@icons', outDir: 'app/icons' });
+    assert.equal(res2.status, 'updated');
+    const parsed2 = parseJsonc(readFileSync(ts2, 'utf8')) as { compilerOptions: { paths: Record<string, string[]> } };
+    assert.deepEqual(parsed2.compilerOptions.paths, { '@icons/*': ['./app/icons/*'] });
+
+    // 3. Missing tsconfig.json
+    const root3 = createTempProject();
+    const res3 = updateTsConfigPaths({
+      tsconfigPath: join(root3, 'tsconfig.json'),
+      cwd: root3,
+      prefix: '~icons',
+      outDir: 'src/icons',
+    });
+    assert.equal(res3.status, 'missing');
+  });
+
+  it('initProject is idempotent and formats Next.js / Vite next-step snippets', () => {
+    const root = createTempProject();
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { next: '15.0.0' }, devDependencies: { '@iconify-json/mdi': '^1.0.0' } }),
+    );
+    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }, null, 2));
+
+    const first = initProject({ cwd: root, dts: true, yes: true });
+    assert.equal(first.configFile.status, 'created');
+    assert.equal(first.tsconfig.status, 'updated');
+
+    const configOnDisk = JSON.parse(readFileSync(join(root, 'iconify-gen.config.json'), 'utf8'));
+    assert.deepEqual(configOnDisk, {
+      src: 'src',
+      outDir: 'src/icons',
+      prefix: '~icons',
+      format: 'tsx',
+      dts: true,
+    });
+
+    const summary = formatInitSummary(first);
+    assert.ok(summary.includes('Next.js'));
+    assert.ok(summary.includes('withIconifyGen'));
+    assert.ok(summary.includes('@iconify-json/mdi'));
+
+    const configSnapshot = readFileSync(join(root, 'iconify-gen.config.json'), 'utf8');
+    const tsconfigSnapshot = readFileSync(join(root, 'tsconfig.json'), 'utf8');
+
+    // Second run is a clean no-op
+    const second = initProject({ cwd: root, dts: true, yes: true });
+    assert.equal(second.configFile.status, 'exists');
+    assert.equal(second.tsconfig.status, 'unchanged');
+    assert.equal(readFileSync(join(root, 'iconify-gen.config.json'), 'utf8'), configSnapshot);
+    assert.equal(readFileSync(join(root, 'tsconfig.json'), 'utf8'), tsconfigSnapshot);
+  });
+
+  it('CLI supports init subcommand and --dts / --dts <path> with --check non-interactively', () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.ok(help.includes('iconify-gen init'));
+    assert.ok(help.includes('--dts'));
+
+    const initHelp = execFileSync(process.execPath, [cliPath, 'init', '--help'], { encoding: 'utf8' });
+    assert.ok(initHelp.includes('--yes'));
+    assert.ok(initHelp.includes('--dts'));
+
+    const root = createTempProject();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '^6.0.0' } }));
+    writeFileSync(join(root, 'tsconfig.json'), '{\n  "compilerOptions": {\n    "paths": {\n      "@/*": ["./src/*"]\n    }\n  }\n}\n');
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+    const initOutput = execFileSync(process.execPath, [cliPath, 'init', '--dts', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.ok(initOutput.includes('Vite'));
+    assert.ok(initOutput.includes('iconifyGen()'));
+    assert.equal(existsSync(join(root, 'iconify-gen.config.json')), true);
+
+    // Re-running init works cleanly
+    const reinitOutput = execFileSync(process.execPath, [cliPath, 'init', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.ok(reinitOutput.includes('Kept existing iconify-gen.config.json'));
+
+    // Check fails before running generate
+    assert.throws(() => {
+      execFileSync(process.execPath, [cliPath, '--check'], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    });
+
+    // Generate uses dts: true from iconify-gen.config.json
+    const genOutput = execFileSync(process.execPath, [cliPath], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.ok(genOutput.includes('1 written'));
+    assert.ok(genOutput.includes('d.ts updated'));
+    assert.equal(existsSync(join(root, 'src', 'icons', 'iconify-gen.d.ts')), true);
+
+    // Check passes now
+    execFileSync(process.execPath, [cliPath, '--check'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    // Delete .d.ts -> --check must fail
+    rmSync(join(root, 'src', 'icons', 'iconify-gen.d.ts'));
+    assert.throws(
+      () => {
+        execFileSync(process.execPath, [cliPath, '--check'], {
+          cwd: root,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      },
+      (err: unknown) => {
+        const stderr = (err as { stderr?: string })?.stderr ?? '';
+        return stderr.includes('declarations (.d.ts) missing/stale');
+      },
+    );
+
+    // Custom --dts <path> flag on CLI
+    execFileSync(process.execPath, [cliPath, '--dts', 'src/types/custom-icons.d.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.equal(existsSync(join(root, 'src', 'types', 'custom-icons.d.ts')), true);
   });
 });

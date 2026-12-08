@@ -79,7 +79,14 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
         const abs = resolve(changedFile);
         const current = syncer.getResolvedOptions();
 
-        if (abs === current.outDir || abs.startsWith(`${current.outDir}${sep}`) || abs === current.barrel) return;
+        if (
+          abs === current.outDir ||
+          abs.startsWith(`${current.outDir}${sep}`) ||
+          abs === current.barrel ||
+          abs === current.dts
+        ) {
+          return;
+        }
 
         pendingPaths.add(abs);
 

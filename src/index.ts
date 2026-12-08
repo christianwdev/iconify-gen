@@ -21,7 +21,23 @@ export {
   watchIcons,
 } from './generator.js';
 export type { IncrementalIconSyncer } from './generator.js';
-export { renderBarrelFile, renderIconFile, toComponentName } from './render.js';
+export {
+  detectProjectSetup,
+  formatInitSummary,
+  initProject,
+  parseJsonc,
+  updateTsConfigPaths,
+} from './init.js';
+export type {
+  ConfigWriteResult,
+  DetectedFramework,
+  DetectedProject,
+  InitProjectOptions,
+  InitProjectResult,
+  PackageManager,
+  TsConfigUpdateResult,
+} from './init.js';
+export { renderBarrelFile, renderDtsFile, renderIconFile, toComponentName } from './render.js';
 export {
   extractIconRefsFromSource,
   scanFileForIcons,

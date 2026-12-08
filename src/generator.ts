@@ -13,7 +13,7 @@ import {
   formatSuggestionsSuffix,
   suggestIconNames,
 } from './diagnostics.js';
-import { renderBarrelFile, renderIconFile } from './render.js';
+import { renderBarrelFile, renderDtsFile, renderIconFile } from './render.js';
 import {
   buildImportPattern,
   hasSourceExtension,
@@ -50,6 +50,8 @@ const DEFAULT_IGNORE = ['node_modules', '.git', '.next', 'dist', 'build', '.turb
 const CONFIG_FILE_PREFIX = 'iconify-gen.config.';
 const CONFIG_FILE_NAME = `${CONFIG_FILE_PREFIX}json`;
 const MODULE_CONFIG_EXTS = ['ts', 'mts', 'mjs', 'js', 'cjs'] as const;
+const DEFAULT_DTS_FILE_NAME = 'iconify-gen.d.ts';
+const CUSTOM_ICON_NAME_RE = /^[a-z0-9_-]+$/;
 const ICONIFY_API_BASE_URL = 'https://api.iconify.design';
 const MAX_FETCH_QUERY_LENGTH = 400;
 const IO_CONCURRENCY = 64;
@@ -256,6 +258,7 @@ function parseOptionsRecord(raw: unknown): IconifyGenOptions {
 
   if (typeof raw.header === 'string') parsed.header = raw.header;
 
+  if (typeof raw.dts === 'boolean' || typeof raw.dts === 'string') parsed.dts = raw.dts;
   if (typeof raw.transformSvg === 'function') parsed.transformSvg = raw.transformSvg as SvgTransform;
 
   return parsed;
@@ -357,6 +360,12 @@ function mergeResolvedOptions({
   const format = merged.format ?? 'tsx';
   const currentColor = merged.currentColor ?? false;
   const scale = merged.scale ?? 1;
+  const dts =
+    merged.dts === true
+      ? join(outDir, DEFAULT_DTS_FILE_NAME)
+      : typeof merged.dts === 'string' && merged.dts.trim().length > 0
+        ? resolve(cwd, merged.dts.trim())
+        : null;
   let include: IconRef[] = [];
 
   if (merged.include !== undefined) {
@@ -430,6 +439,7 @@ function mergeResolvedOptions({
     forwardRef: merged.forwardRef ?? false,
     include,
     barrel,
+    dts,
     ignore: new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]),
     header: merged.header ?? DEFAULT_HEADER,
     ...(transformSvg ? { transformSvg } : {}),
@@ -1059,6 +1069,61 @@ async function pruneFilePaths({
   return filePaths.length;
 }
 
+async function syncDtsFileAsync({
+  refs,
+  resolved,
+}: {
+  refs: readonly IconRef[];
+  resolved: ResolvedIconifyGenOptions;
+}): Promise<{ dtsPath?: string; dtsWritten?: boolean }> {
+  if (!resolved.dts) return {};
+
+  const customRefs: IconRef[] = [];
+
+  await Promise.all(
+    Object.entries(resolved.customCollections).map(async ([set, { dir }]) => {
+      let dirEntries;
+
+      try {
+        dirEntries = await readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isEnoent(error)) return;
+
+        throw error;
+      }
+
+      for (const entry of dirEntries) {
+        const ext = extname(entry.name);
+        const name = basename(entry.name, ext).toLowerCase();
+
+        if (entry.isFile() && ext.toLowerCase() === '.svg' && CUSTOM_ICON_NAME_RE.test(name)) {
+          customRefs.push({ set, name });
+        }
+      }
+    }),
+  );
+
+  const contents = renderDtsFile({
+    refs: customRefs.length > 0 ? [...refs, ...customRefs] : refs,
+    prefix: resolved.prefix,
+    header: resolved.header,
+  });
+
+  const existing = await readTextIfExists(resolved.dts);
+  const previous = existing === null ? '' : existing.includes('\r') ? existing.replace(/\r\n/g, '\n') : existing;
+
+  if (previous === contents) {
+    return { dtsPath: resolved.dts, dtsWritten: false };
+  }
+
+  if (!resolved.check) {
+    await mkdir(dirname(resolved.dts), { recursive: true });
+    await writeFile(resolved.dts, contents, 'utf8');
+  }
+
+  return { dtsPath: resolved.dts, dtsWritten: true };
+}
+
 async function syncBarrelFile({
   refs,
   resolved,
@@ -1308,6 +1373,11 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
 
   const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
   const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
+
+  if (resolved.dts) {
+    keepPaths.add(resolve(resolved.dts));
+  }
+
   const unusedFiles = await listUnusedGeneratedIconFiles({
     dir: resolved.outDir,
     header: resolved.header,
@@ -1315,6 +1385,7 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
   });
   const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
   const barrel = await syncBarrelFile({ refs, resolved });
+  const dtsResult = await syncDtsFileAsync({ refs, resolved });
 
   return {
     written,
@@ -1322,9 +1393,10 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
     pruned,
     fetched,
     total: refs.length,
-    outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
+    outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged') || Boolean(dtsResult.dtsWritten),
     icons: refs,
     ...(barrel !== undefined ? { barrel } : {}),
+    ...dtsResult,
   };
 }
 
@@ -1388,6 +1460,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
     outOfDate: false,
     icons: getSortedIcons(),
     ...(resolved.barrel ? { barrel: 'unchanged' as const } : {}),
+    ...(resolved.dts ? { dtsPath: resolved.dts, dtsWritten: false } : {}),
   });
 
   const fullSync = async (): Promise<GenerateIconsResult> => {
@@ -1405,6 +1478,11 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
     const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
     const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
+
+    if (resolved.dts) {
+      keepPaths.add(resolve(resolved.dts));
+    }
+
     const unusedFiles = await listUnusedGeneratedIconFiles({
       dir: resolved.outDir,
       header: resolved.header,
@@ -1412,6 +1490,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
     });
     const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
     const barrel = await syncBarrelFile({ refs, resolved });
+    const dtsResult = await syncDtsFileAsync({ refs, resolved });
 
     fileToIcons.clear();
     iconToFiles.clear();
@@ -1446,9 +1525,10 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       pruned,
       fetched,
       total: refs.length,
-      outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
+      outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged') || Boolean(dtsResult.dtsWritten),
       icons: refs,
       ...(barrel !== undefined ? { barrel } : {}),
+      ...dtsResult,
     };
   };
 
@@ -1459,6 +1539,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
     const sourceFilesToScan = new Set<string>();
     const customIconsToRefresh = new Set<string>();
+    let customSvgChanged = false;
 
     for (const rawPath of changedPaths) {
       const absPath = resolve(rawPath);
@@ -1467,7 +1548,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         return fullSync();
       }
 
-      if (isInsideDir(absPath, resolved.outDir) || absPath === resolved.barrel) continue;
+      if (isInsideDir(absPath, resolved.outDir) || absPath === resolved.barrel || absPath === resolved.dts) continue;
 
       // If a directory containing tracked icon-importing files was deleted or renamed, run a full sync.
       const dirPrefix = `${absPath}${sep}`;
@@ -1484,6 +1565,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         if (!isInsideDir(absPath, customCollection.dir)) continue;
 
         if (extname(absPath).toLowerCase() === '.svg') {
+          customSvgChanged = true;
           const name = basename(absPath, extname(absPath)).toLowerCase();
           const key = `${set}/${name}`;
 
@@ -1509,7 +1591,9 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       sourceFilesToScan.add(absPath);
     }
 
-    if (sourceFilesToScan.size === 0 && customIconsToRefresh.size === 0) return noopResult();
+    if (sourceFilesToScan.size === 0 && customIconsToRefresh.size === 0 && !(customSvgChanged && resolved.dts)) {
+      return noopResult();
+    }
 
     try {
       const addedKeys = new Set<string>();
@@ -1577,7 +1661,9 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         }
       }
 
-      if (toGenerateKeys.size === 0 && removedKeys.size === 0) return noopResult();
+      if (toGenerateKeys.size === 0 && removedKeys.size === 0 && !(customSvgChanged && resolved.dts)) {
+        return noopResult();
+      }
 
       let written = 0;
       let fetched = 0;
@@ -1618,7 +1704,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
           : resolved.barrel
             ? ('unchanged' as const)
             : undefined;
-
+      const dtsResult = await syncDtsFileAsync({ refs: sortedIcons, resolved });
       const total = iconToFiles.size;
 
       return {
@@ -1627,9 +1713,11 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         pruned,
         fetched,
         total,
-        outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
+        outOfDate:
+          written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged') || Boolean(dtsResult.dtsWritten),
         icons: sortedIcons,
         ...(barrel !== undefined ? { barrel } : {}),
+        ...dtsResult,
       };
     } catch (error) {
       // Force full reconciliation on the next run so in-memory index can never drift after an error.
@@ -1678,7 +1766,7 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
     const absChanged = resolve(changedPath);
     if (
       !isConfigFilePath({ filePath: absChanged, cwd: current.cwd }) &&
-      (isInsideDir(absChanged, current.outDir) || absChanged === current.barrel)
+      (isInsideDir(absChanged, current.outDir) || absChanged === current.barrel || absChanged === current.dts)
     ) {
       return;
     }
@@ -1767,8 +1855,9 @@ export function formatSummary(result: GenerateIconsResult): string {
   const fetchedSuffix = result.fetched > 0 ? ` (${result.fetched} fetched)` : '';
   const barrelSuffix =
     result.barrel === 'written' ? ', barrel updated' : result.barrel === 'removed' ? ', barrel removed' : '';
+  const dtsSuffix = result.dtsWritten ? ', d.ts updated' : '';
 
-  return `Icons: ${result.written} written${fetchedSuffix}, ${result.unchanged} unchanged, ${result.pruned} pruned (${result.total} used)${barrelSuffix}.`;
+  return `Icons: ${result.written} written${fetchedSuffix}, ${result.unchanged} unchanged, ${result.pruned} pruned (${result.total} used)${barrelSuffix}${dtsSuffix}.`;
 }
 
 export function formatBytes(bytes: number): string {
