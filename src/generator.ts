@@ -13,7 +13,7 @@ import {
   formatSuggestionsSuffix,
   suggestIconNames,
 } from './diagnostics.js';
-import { renderIconFile } from './render.js';
+import { renderBarrelFile, renderIconFile } from './render.js';
 import {
   buildImportPattern,
   hasSourceExtension,
@@ -22,6 +22,7 @@ import {
 } from './scan.js';
 import { normalizeSvgCurrentColor } from './svgToJsx.js';
 import type {
+  BarrelStatus,
   CustomCollectionConfig,
   DefaultSvgProps,
   GenerateIconsResult,
@@ -85,6 +86,30 @@ function parseIconKey(key: string): IconRef {
     set: key.slice(0, slash),
     name: key.slice(slash + 1),
   };
+}
+
+const INCLUDE_ICON_PATTERN = /^([a-z0-9-]+)[:/]([a-z0-9_-]+)$/i;
+
+export function parseIconRef(input: string): IconRef {
+  const match = typeof input === 'string' ? INCLUDE_ICON_PATTERN.exec(input.trim()) : null;
+
+  if (!match) {
+    throw new Error(
+      `Invalid include icon ${typeof input === 'string' ? `"${input}"` : JSON.stringify(input)}. Expected "<set>:<name>" or "<set>/<name>" (e.g. "mdi:home" or "solar/star-linear").`,
+    );
+  }
+
+  return { set: match[1]!.toLowerCase(), name: match[2]!.toLowerCase() };
+}
+
+function dedupeSortedRefs(lists: ReadonlyArray<Iterable<IconRef>>): IconRef[] {
+  const map = new Map<string, IconRef>();
+
+  for (const list of lists) {
+    for (const ref of list) map.set(iconKey(ref), ref);
+  }
+
+  return [...map.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -211,6 +236,24 @@ function parseOptionsRecord(raw: unknown): IconifyGenOptions {
     parsed.ignore = raw.ignore;
   }
 
+  if (raw.include !== undefined) {
+    if (!Array.isArray(raw.include) || !raw.include.every(item => typeof item === 'string')) {
+      throw new Error(
+        'Invalid "include" option in config: expected an array of strings (e.g. ["mdi:home", "solar/star-linear"]).',
+      );
+    }
+
+    parsed.include = raw.include;
+  }
+
+  if (raw.barrel !== undefined) {
+    if (typeof raw.barrel !== 'boolean' && typeof raw.barrel !== 'string') {
+      throw new Error('Invalid "barrel" option in config: expected a boolean or file path string.');
+    }
+
+    parsed.barrel = raw.barrel;
+  }
+
   if (typeof raw.header === 'string') parsed.header = raw.header;
 
   if (typeof raw.transformSvg === 'function') parsed.transformSvg = raw.transformSvg as SvgTransform;
@@ -310,8 +353,40 @@ function mergeResolvedOptions({
 }): ResolvedIconifyGenOptions {
   const merged: IconifyGenOptions = { ...fileConfig, ...options };
   const rawSrc = merged.src ?? 'src';
+  const outDir = resolve(cwd, merged.outDir ?? 'src/icons');
+  const format = merged.format ?? 'tsx';
   const currentColor = merged.currentColor ?? false;
   const scale = merged.scale ?? 1;
+  let include: IconRef[] = [];
+
+  if (merged.include !== undefined) {
+    if (!Array.isArray(merged.include)) {
+      throw new Error(
+        'Invalid "include" option: expected an array of strings (e.g. ["mdi:home", "solar/star-linear"]).',
+      );
+    }
+
+    const parsed = new Map<string, IconRef>();
+
+    for (const entry of merged.include) {
+      const ref = parseIconRef(entry);
+      parsed.set(iconKey(ref), ref);
+    }
+
+    include = [...parsed.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  }
+
+  let barrel: string | null = null;
+
+  if (merged.barrel === true) {
+    barrel = join(outDir, format === 'tsx' ? 'index.ts' : 'index.js');
+  } else if (typeof merged.barrel === 'string') {
+    const trimmed = merged.barrel.trim();
+    if (!trimmed) throw new Error('Invalid "barrel" option: path must be a non-empty string.');
+    barrel = resolve(cwd, trimmed);
+  } else if (merged.barrel !== undefined && merged.barrel !== false) {
+    throw new Error('Invalid "barrel" option: expected a boolean or file path string.');
+  }
 
   if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
     throw new Error(`Invalid scale "${String(scale)}". Expected a positive finite number.`);
@@ -341,9 +416,9 @@ function mergeResolvedOptions({
   return {
     cwd,
     srcDirs: Array.isArray(rawSrc) ? rawSrc.map(dir => resolve(cwd, dir)) : [resolve(cwd, rawSrc)],
-    outDir: resolve(cwd, merged.outDir ?? 'src/icons'),
+    outDir,
     prefix: merged.prefix ?? '~icons',
-    format: merged.format ?? 'tsx',
+    format,
     renderMode: merged.renderMode ?? 'jsx',
     check: merged.check ?? false,
     fetch: merged.fetch ?? false,
@@ -353,6 +428,8 @@ function mergeResolvedOptions({
     scale,
     sizeMode,
     forwardRef: merged.forwardRef ?? false,
+    include,
+    barrel,
     ignore: new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]),
     header: merged.header ?? DEFAULT_HEADER,
     ...(transformSvg ? { transformSvg } : {}),
@@ -824,7 +901,7 @@ async function generateTargetRefs({
   resolved: ResolvedIconifyGenOptions;
 }): Promise<{ written: number; unchanged: number; fetched: number; keepPaths: Set<string> }> {
   const extension = `.${resolved.format}`;
-  const keepPaths = new Set<string>();
+  const keepPaths = new Set<string>(resolved.barrel ? [resolved.barrel] : []);
   const setsNeedingLocalLookup = new Set<string>();
 
   for (const ref of refs) {
@@ -982,15 +1059,60 @@ async function pruneFilePaths({
   return filePaths.length;
 }
 
+async function syncBarrelFile({
+  refs,
+  resolved,
+}: {
+  refs: readonly IconRef[];
+  resolved: ResolvedIconifyGenOptions;
+}): Promise<BarrelStatus | undefined> {
+  if (!resolved.barrel) return undefined;
+
+  const barrelPath = resolved.barrel;
+  const existing = await readTextIfExists(barrelPath);
+
+  if (refs.length === 0) {
+    if (existing === null || !existing.startsWith(resolved.header)) return 'unchanged';
+
+    if (!resolved.check) {
+      await unlink(barrelPath).catch(error => {
+        if (!isEnoent(error)) throw error;
+      });
+      if (isInsideDir(barrelPath, resolved.outDir)) await removeEmptyDirsAsync(dirname(barrelPath), resolved.outDir);
+    }
+
+    return 'removed';
+  }
+
+  const contents = renderBarrelFile({
+    refs,
+    outDir: resolved.outDir,
+    barrelPath,
+    format: resolved.format,
+    header: resolved.header,
+  });
+
+  if ((existing ? existing.replace(/\r\n/g, '\n') : '') === contents) return 'unchanged';
+
+  if (!resolved.check) {
+    await mkdir(dirname(barrelPath), { recursive: true });
+    await writeFile(barrelPath, contents, 'utf8');
+  }
+
+  return 'written';
+}
+
 export async function inspectIcons(options: IconifyGenOptions = {}): Promise<InspectIconsResult> {
   const resolved = await resolveOptionsAsync(options);
-  const { refs, fileRefs } = await scanIconImportsWithIndexAsync({
+  const { refs: scannedRefs, fileRefs } = await scanIconImportsWithIndexAsync({
     srcDirs: resolved.srcDirs,
     outDir: resolved.outDir,
     prefix: resolved.prefix,
     ignore: resolved.ignore,
+    excludeFiles: resolved.barrel ? new Set([resolved.barrel]) : undefined,
   });
 
+  const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
   const iconImporters = new Map<string, string[]>();
 
   for (const [filePath, foundRefs] of fileRefs) {
@@ -1013,7 +1135,7 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
   }
 
   const extension = `.${resolved.format}`;
-  const keepPaths = new Set<string>();
+  const keepPaths = new Set<string>(resolved.barrel ? [resolved.barrel] : []);
   const setsNeedingLocalLookup = new Set<string>();
 
   for (const ref of refs) {
@@ -1176,13 +1298,15 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
 
 export async function generateIcons(options: IconifyGenOptions = {}): Promise<GenerateIconsResult> {
   const resolved = await resolveOptionsAsync(options);
-  const { refs } = await scanIconImportsWithIndexAsync({
+  const { refs: scannedRefs } = await scanIconImportsWithIndexAsync({
     srcDirs: resolved.srcDirs,
     outDir: resolved.outDir,
     prefix: resolved.prefix,
     ignore: resolved.ignore,
+    excludeFiles: resolved.barrel ? new Set([resolved.barrel]) : undefined,
   });
 
+  const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
   const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
   const unusedFiles = await listUnusedGeneratedIconFiles({
     dir: resolved.outDir,
@@ -1190,6 +1314,7 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
     keepPaths,
   });
   const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
+  const barrel = await syncBarrelFile({ refs, resolved });
 
   return {
     written,
@@ -1197,8 +1322,9 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
     pruned,
     fetched,
     total: refs.length,
-    outOfDate: written + pruned > 0,
+    outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
     icons: refs,
+    ...(barrel !== undefined ? { barrel } : {}),
   };
 }
 
@@ -1252,18 +1378,32 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
     return refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
   };
 
+  const INCLUDE_SENTINEL = '<include>';
+  const noopResult = (): GenerateIconsResult => ({
+    written: 0,
+    unchanged: iconToFiles.size,
+    pruned: 0,
+    fetched: 0,
+    total: iconToFiles.size,
+    outOfDate: false,
+    icons: getSortedIcons(),
+    ...(resolved.barrel ? { barrel: 'unchanged' as const } : {}),
+  });
+
   const fullSync = async (): Promise<GenerateIconsResult> => {
     resolved = await resolveOptionsAsync({ ...options, check: false });
     pattern = buildImportPattern(resolved.prefix);
     prefixBuf = Buffer.from(resolved.prefix, 'utf8');
 
-    const { refs, fileRefs } = await scanIconImportsWithIndexAsync({
+    const { refs: scannedRefs, fileRefs } = await scanIconImportsWithIndexAsync({
       srcDirs: resolved.srcDirs,
       outDir: resolved.outDir,
       prefix: resolved.prefix,
       ignore: resolved.ignore,
+      excludeFiles: resolved.barrel ? new Set([resolved.barrel]) : undefined,
     });
 
+    const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
     const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
     const unusedFiles = await listUnusedGeneratedIconFiles({
       dir: resolved.outDir,
@@ -1271,9 +1411,17 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       keepPaths,
     });
     const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
+    const barrel = await syncBarrelFile({ refs, resolved });
 
     fileToIcons.clear();
     iconToFiles.clear();
+
+    for (const ref of resolved.include) {
+      const key = iconKey(ref);
+      const byFile = iconToFiles.get(key) ?? new Map<string, IconLocation[]>();
+      byFile.set(INCLUDE_SENTINEL, []);
+      iconToFiles.set(key, byFile);
+    }
 
     for (const [filePath, foundRefs] of fileRefs) {
       const absFile = resolve(filePath);
@@ -1298,8 +1446,9 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       pruned,
       fetched,
       total: refs.length,
-      outOfDate: written + pruned > 0,
+      outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
       icons: refs,
+      ...(barrel !== undefined ? { barrel } : {}),
     };
   };
 
@@ -1318,7 +1467,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         return fullSync();
       }
 
-      if (isInsideDir(absPath, resolved.outDir)) continue;
+      if (isInsideDir(absPath, resolved.outDir) || absPath === resolved.barrel) continue;
 
       // If a directory containing tracked icon-importing files was deleted or renamed, run a full sync.
       const dirPrefix = `${absPath}${sep}`;
@@ -1360,17 +1509,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       sourceFilesToScan.add(absPath);
     }
 
-    if (sourceFilesToScan.size === 0 && customIconsToRefresh.size === 0) {
-      return {
-        written: 0,
-        unchanged: iconToFiles.size,
-        pruned: 0,
-        fetched: 0,
-        total: iconToFiles.size,
-        outOfDate: false,
-        icons: getSortedIcons(),
-      };
-    }
+    if (sourceFilesToScan.size === 0 && customIconsToRefresh.size === 0) return noopResult();
 
     try {
       const addedKeys = new Set<string>();
@@ -1438,17 +1577,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         }
       }
 
-      if (toGenerateKeys.size === 0 && removedKeys.size === 0) {
-        return {
-          written: 0,
-          unchanged: iconToFiles.size,
-          pruned: 0,
-          fetched: 0,
-          total: iconToFiles.size,
-          outOfDate: false,
-          icons: getSortedIcons(),
-        };
-      }
+      if (toGenerateKeys.size === 0 && removedKeys.size === 0) return noopResult();
 
       let written = 0;
       let fetched = 0;
@@ -1482,6 +1611,14 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         pruned = await pruneFilePaths({ filePaths: filesToPrune, resolved });
       }
 
+      const sortedIcons = getSortedIcons();
+      const barrel =
+        addedKeys.size > 0 || removedKeys.size > 0
+          ? await syncBarrelFile({ refs: sortedIcons, resolved })
+          : resolved.barrel
+            ? ('unchanged' as const)
+            : undefined;
+
       const total = iconToFiles.size;
 
       return {
@@ -1490,8 +1627,9 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         pruned,
         fetched,
         total,
-        outOfDate: written + pruned > 0,
-        icons: getSortedIcons(),
+        outOfDate: written + pruned > 0 || (barrel !== undefined && barrel !== 'unchanged'),
+        icons: sortedIcons,
+        ...(barrel !== undefined ? { barrel } : {}),
       };
     } catch (error) {
       // Force full reconciliation on the next run so in-memory index can never drift after an error.
@@ -1538,7 +1676,10 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
   const schedule = (changedPath: string) => {
     const current = syncer.getResolvedOptions();
     const absChanged = resolve(changedPath);
-    if (!isConfigFilePath({ filePath: absChanged, cwd: current.cwd }) && isInsideDir(absChanged, current.outDir)) {
+    if (
+      !isConfigFilePath({ filePath: absChanged, cwd: current.cwd }) &&
+      (isInsideDir(absChanged, current.outDir) || absChanged === current.barrel)
+    ) {
       return;
     }
 
@@ -1624,8 +1765,10 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
 
 export function formatSummary(result: GenerateIconsResult): string {
   const fetchedSuffix = result.fetched > 0 ? ` (${result.fetched} fetched)` : '';
+  const barrelSuffix =
+    result.barrel === 'written' ? ', barrel updated' : result.barrel === 'removed' ? ', barrel removed' : '';
 
-  return `Icons: ${result.written} written${fetchedSuffix}, ${result.unchanged} unchanged, ${result.pruned} pruned (${result.total} used).`;
+  return `Icons: ${result.written} written${fetchedSuffix}, ${result.unchanged} unchanged, ${result.pruned} pruned (${result.total} used)${barrelSuffix}.`;
 }
 
 export function formatBytes(bytes: number): string {

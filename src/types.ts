@@ -39,6 +39,8 @@ export type IconRef = {
   locations?: IconLocation[];
 };
 
+export type BarrelStatus = 'written' | 'unchanged' | 'removed';
+
 export type IconifyGenOptions = {
   cwd?: string;
   src?: string | string[];
@@ -54,6 +56,8 @@ export type IconifyGenOptions = {
   scale?: number;
   sizeMode?: SizeMode;
   forwardRef?: boolean;
+  include?: string[];
+  barrel?: boolean | string;
   ignore?: string[];
   header?: string;
   transformSvg?: SvgTransform;
@@ -74,6 +78,8 @@ export type ResolvedIconifyGenOptions = {
   scale: number;
   sizeMode: SizeMode;
   forwardRef: boolean;
+  include: IconRef[];
+  barrel: string | null;
   ignore: Set<string>;
   header: string;
   transformSvg?: SvgTransform;
@@ -87,6 +93,7 @@ export type GenerateIconsResult = {
   total: number;
   outOfDate: boolean;
   icons: IconRef[];
+  barrel?: BarrelStatus;
 };
 
 export type IconSourceType = 'local' | 'custom' | 'remote';

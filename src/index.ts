@@ -15,12 +15,13 @@ export {
   inspectIcons,
   loadConfig,
   loadConfigAsync,
+  parseIconRef,
   resolveOptions,
   resolveOptionsAsync,
   watchIcons,
 } from './generator.js';
 export type { IncrementalIconSyncer } from './generator.js';
-export { renderIconFile, toComponentName } from './render.js';
+export { renderBarrelFile, renderIconFile, toComponentName } from './render.js';
 export {
   extractIconRefsFromSource,
   scanFileForIcons,
@@ -37,6 +38,7 @@ export {
 } from './svgToJsx.js';
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
+  BarrelStatus,
   CustomCollectionConfig,
   DefaultSvgProps,
   GenerateIconsResult,

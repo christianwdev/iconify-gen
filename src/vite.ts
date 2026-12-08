@@ -51,7 +51,7 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
 
         syncWatchedCustomDirs();
 
-        if (log && (result.written > 0 || result.pruned > 0)) {
+        if (log && result.outOfDate) {
           console.log(`[iconify-gen] ${formatSummary(result)}`);
         }
       }
@@ -76,10 +76,10 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
       syncWatchedCustomDirs();
 
       const onFileEvent = (changedFile: string) => {
-        const resolved = syncer.getResolvedOptions();
         const abs = resolve(changedFile);
+        const current = syncer.getResolvedOptions();
 
-        if (abs === resolved.outDir || abs.startsWith(`${resolved.outDir}${sep}`)) return;
+        if (abs === current.outDir || abs.startsWith(`${current.outDir}${sep}`) || abs === current.barrel) return;
 
         pendingPaths.add(abs);
 

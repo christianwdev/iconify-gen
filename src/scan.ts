@@ -214,11 +214,13 @@ function collectSourceFilesSync({
   dir,
   outDirAbs,
   ignore,
+  excludeFiles,
   results,
 }: {
   dir: string;
   outDirAbs: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
   results: string[];
 }): void {
   if (!existsSync(dir)) return;
@@ -233,11 +235,11 @@ function collectSourceFilesSync({
     const fullPath = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      collectSourceFilesSync({ dir: fullPath, outDirAbs, ignore, results });
+      collectSourceFilesSync({ dir: fullPath, outDirAbs, ignore, excludeFiles, results });
       continue;
     }
 
-    if (entry.isFile() && hasSourceExtension(entry.name)) {
+    if (entry.isFile() && hasSourceExtension(entry.name) && !excludeFiles?.has(fullPath)) {
       results.push(fullPath);
     }
   }
@@ -247,11 +249,13 @@ async function collectSourceFilesAsync({
   dir,
   outDirAbs,
   ignore,
+  excludeFiles,
   results,
 }: {
   dir: string;
   outDirAbs: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
   results: string[];
 }): Promise<void> {
   const absDir = resolve(dir);
@@ -276,11 +280,11 @@ async function collectSourceFilesAsync({
     const fullPath = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      subdirs.push(collectSourceFilesAsync({ dir: fullPath, outDirAbs, ignore, results }));
+      subdirs.push(collectSourceFilesAsync({ dir: fullPath, outDirAbs, ignore, excludeFiles, results }));
       continue;
     }
 
-    if (entry.isFile() && hasSourceExtension(entry.name)) {
+    if (entry.isFile() && hasSourceExtension(entry.name) && !excludeFiles?.has(fullPath)) {
       results.push(fullPath);
     }
   }
@@ -293,11 +297,13 @@ export function scanIconImports({
   outDir,
   prefix,
   ignore,
+  excludeFiles,
 }: {
   srcDirs: string[];
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): IconRef[] {
   const pattern = buildImportPattern(prefix);
   const prefixBuf = Buffer.from(prefix, 'utf8');
@@ -305,7 +311,7 @@ export function scanIconImports({
   const files: string[] = [];
 
   for (const dir of srcDirs) {
-    collectSourceFilesSync({ dir, outDirAbs, ignore, results: files });
+    collectSourceFilesSync({ dir, outDirAbs, ignore, excludeFiles, results: files });
   }
 
   const refMap = new Map<string, IconRef>();
@@ -330,16 +336,20 @@ export async function scanIconImportsWithIndexAsync({
   outDir,
   prefix,
   ignore,
+  excludeFiles,
 }: {
   srcDirs: string[];
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): Promise<{ refs: IconRef[]; fileRefs: Map<string, IconRef[]> }> {
   const outDirAbs = resolve(outDir);
   const files: string[] = [];
 
-  await Promise.all(srcDirs.map(dir => collectSourceFilesAsync({ dir, outDirAbs, ignore, results: files })));
+  await Promise.all(
+    srcDirs.map(dir => collectSourceFilesAsync({ dir, outDirAbs, ignore, excludeFiles, results: files })),
+  );
 
   const prefixBuf = Buffer.from(prefix, 'utf8');
   const fileRefs = new Map<string, IconRef[]>();
@@ -387,6 +397,7 @@ export async function scanIconImportsAsync(options: {
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): Promise<IconRef[]> {
   const { refs } = await scanIconImportsWithIndexAsync(options);
 

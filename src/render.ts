@@ -1,3 +1,4 @@
+import { dirname, join, relative } from 'node:path';
 import { convertSvgBodyToJsx, scopeRawSvgIds } from './svgToJsx.js';
 import type { DefaultSvgProps, IconFormat, IconRef, RenderMode } from './types.js';
 
@@ -161,4 +162,56 @@ export function renderIconFile({
   const exportFooter = forwardRef ? `\nexport default ${component};\n` : '';
 
   return `${header}\n${reactImport}${opening}\n${idHook}  return (\n${jsxElement}\n  );\n${closing}\n\n${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};\n${exportFooter}`;
+}
+
+const BARREL_RESERVED_EXPORTS = new Set(['icons', 'getIcon', 'IconName']);
+
+export function renderBarrelFile({
+  refs,
+  outDir,
+  barrelPath,
+  format,
+  header,
+}: {
+  refs: readonly IconRef[];
+  outDir: string;
+  barrelPath: string;
+  format: IconFormat;
+  header: string;
+}): string {
+  const ext = barrelPath.toLowerCase();
+  const isTs = /\.[mc]?tsx?$/.test(ext) || (!/\.[mc]?jsx?$/.test(ext) && format === 'tsx');
+  const fromDir = dirname(barrelPath);
+  const usedNames = new Set(BARREL_RESERVED_EXPORTS);
+
+  const sorted = [...refs].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  const imports: string[] = [];
+  const names: string[] = [];
+  const mapLines: string[] = [];
+
+  for (const ref of sorted) {
+    const base = toComponentName(`${ref.set}-${ref.name}`);
+    let identifier = base;
+
+    for (let suffix = 2; usedNames.has(identifier); suffix += 1) {
+      identifier = `${base}_${suffix}`;
+    }
+
+    usedNames.add(identifier);
+
+    const rel = relative(fromDir, join(outDir, ref.set, ref.name)).replace(/\\/g, '/');
+    const importPath = /^\.\.?\//.test(rel) ? rel : `./${rel}`;
+
+    imports.push(`import ${identifier} from '${importPath}';`);
+    names.push(identifier);
+    mapLines.push(`  '${ref.set}:${ref.name}': ${identifier},`);
+  }
+
+  const importsBlock = imports.length > 0 ? `${imports.join('\n')}\n\nexport { ${names.join(', ')} };\n\n` : '';
+  const mapBody = mapLines.length > 0 ? `{\n${mapLines.join('\n')}\n}` : '{}';
+  const tail = isTs
+    ? ` as const;\n\nexport type IconName = keyof typeof icons;\n\nexport function getIcon<K extends IconName>(name: K): (typeof icons)[K] {\n  return icons[name];\n}\n`
+    : `;\n\nexport function getIcon(name) {\n  return icons[name];\n}\n`;
+
+  return `${header}\n${importsBlock}export const icons = ${mapBody}${tail}`;
 }

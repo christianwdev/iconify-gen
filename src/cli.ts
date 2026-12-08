@@ -32,6 +32,8 @@ Options:
   --forward-ref              Wrap generated components in React.forwardRef (for React 18)
   --fetch                    Fetch missing icon sets from api.iconify.design when not installed locally
   --custom <set=dir>         Map a custom icon set prefix to a local SVG directory (repeatable)
+  --include <set:name>       Always generate an icon even without a static import (repeatable)
+  --barrel [path]            Emit a typed barrel file with icons map & IconName (default: <outDir>/index.ts|js)
   --check                    Verify generated icons are up to date without writing (CI mode)
   --watch                    Watch source directories and regenerate on changes
   --stats                    Show summary stats (per-set breakdown, footprint, largest icons, sync status)
@@ -42,10 +44,37 @@ Options:
 `;
 
 async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const normalizedArgs: string[] = [];
+  let barrel: boolean | string | undefined;
+
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i]!;
+
+    if (arg === '--') {
+      normalizedArgs.push(...rawArgs.slice(i));
+      break;
+    }
+
+    if (arg === '--barrel' || arg.startsWith('--barrel=')) {
+      const next = rawArgs[i + 1];
+      const raw = arg.startsWith('--barrel=')
+        ? arg.slice('--barrel='.length)
+        : next && !next.startsWith('-') && next !== 'list'
+          ? rawArgs[++i]!
+          : 'true';
+      barrel = raw === '' || raw === 'true' ? true : raw === 'false' ? false : raw;
+      continue;
+    }
+
+    normalizedArgs.push(arg);
+  }
+
   let parsed;
 
   try {
     parsed = parseArgs({
+      args: normalizedArgs,
       options: {
         src: { type: 'string', multiple: true },
         out: { type: 'string' },
@@ -58,6 +87,7 @@ async function main(): Promise<void> {
         'forward-ref': { type: 'boolean', default: false },
         fetch: { type: 'boolean', default: false },
         custom: { type: 'string', multiple: true },
+        include: { type: 'string', multiple: true },
         check: { type: 'boolean', default: false },
         watch: { type: 'boolean', default: false },
         stats: { type: 'boolean', default: false },
@@ -70,8 +100,7 @@ async function main(): Promise<void> {
       strict: true,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[iconify-gen] ${message}`);
+    console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 
@@ -168,60 +197,48 @@ async function main(): Promise<void> {
     options.customCollections = customCollections;
   }
 
-  if (isInspectMode) {
-    try {
+  if (values.include?.length) options.include = values.include;
+  if (barrel !== undefined) options.barrel = barrel;
+
+  try {
+    if (isInspectMode) {
       const result = await inspectIcons(options);
 
       if (!values.quiet) {
-        if (values.json) {
-          console.log(JSON.stringify(result, null, 2));
-        } else if (values.stats) {
-          console.log(formatInspectStats(result));
-        } else {
-          console.log(formatInspectList(result, { showFiles: values.files }));
-        }
+        if (values.json) console.log(JSON.stringify(result, null, 2));
+        else if (values.stats) console.log(formatInspectStats(result));
+        else console.log(formatInspectList(result, { showFiles: values.files }));
       }
 
-      if (values.check && result.outOfSync) {
-        process.exit(1);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`[iconify-gen] ${message}`);
-      process.exit(1);
+      if (values.check && result.outOfSync) process.exit(1);
+
+      return;
     }
 
-    return;
-  }
+    if (values.watch) {
+      const handle = watchIcons({
+        ...options,
+        onSync: result => {
+          if (!values.quiet && result.outOfDate) console.log(`[iconify-gen] ${formatSummary(result)}`);
+        },
+        onError: error => {
+          console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
+        },
+      });
 
-  if (values.watch) {
-    const handle = watchIcons({
-      ...options,
-      onSync: result => {
-        if (!values.quiet && (result.written > 0 || result.pruned > 0)) {
-          console.log(`[iconify-gen] ${formatSummary(result)}`);
-        }
-      },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(`[iconify-gen] ${message}`);
-      },
-    });
+      if (!values.quiet) console.log('[iconify-gen] Watching for icon import changes...');
 
-    if (!values.quiet) console.log('[iconify-gen] Watching for icon import changes...');
+      const stop = () => {
+        handle.close();
+        process.exit(0);
+      };
 
-    const stop = () => {
-      handle.close();
-      process.exit(0);
-    };
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
 
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
+      return;
+    }
 
-    return;
-  }
-
-  try {
     const result = await generateIcons({ ...options, check: values.check });
 
     if (values.json) {
@@ -235,16 +252,19 @@ async function main(): Promise<void> {
     }
 
     if (values.check && result.outOfDate) {
-      console.error(
-        `Icons are out of date: ${result.written} missing/changed, ${result.pruned} unused. Run "iconify-gen" to sync.`,
-      );
+      const details = [
+        result.written + result.pruned > 0 && `${result.written} missing/changed, ${result.pruned} unused`,
+        result.barrel === 'written' && 'barrel missing/changed',
+        result.barrel === 'removed' && 'barrel unused',
+      ].filter(Boolean);
+
+      console.error(`Icons are out of date: ${details.join(', ')}. Run "iconify-gen" to sync.`);
       process.exit(1);
     }
 
     if (!values.quiet) console.log(formatSummary(result));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[iconify-gen] ${message}`);
+    console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 }
