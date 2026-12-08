@@ -17,13 +17,19 @@ import type {
   CustomCollectionConfig,
   DefaultSvgProps,
   GenerateIconsResult,
+  IconDiskStatus,
   IconFormat,
   IconifyGenOptions,
   IconRef,
+  IconSetStats,
+  IconSourceType,
+  InspectedIcon,
+  InspectIconsResult,
   RenderMode,
   ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
   SizeMode,
+  UnusedIconFile,
   WatchIconsHandle,
   WatchIconsOptions,
 } from './types.js';
@@ -34,6 +40,7 @@ const CONFIG_FILE_NAME = 'iconify-gen.config.json';
 const ICONIFY_API_BASE_URL = 'https://api.iconify.design';
 const MAX_FETCH_QUERY_LENGTH = 400;
 const IO_CONCURRENCY = 64;
+const LARGEST_ICONS_LIMIT = 5;
 
 type CachedCollection = {
   mtimeMs: number;
@@ -76,6 +83,16 @@ function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
+async function readBufferIfExists(filePath: string): Promise<Buffer | null> {
+  try {
+    return await readFile(filePath);
+  } catch (error) {
+    if (isEnoent(error)) return null;
+
+    throw error;
+  }
+}
+
 async function readTextIfExists(filePath: string): Promise<string | null> {
   try {
     return await readFile(filePath, 'utf8');
@@ -84,6 +101,14 @@ async function readTextIfExists(filePath: string): Promise<string | null> {
 
     throw error;
   }
+}
+
+function toRelativePosix(cwd: string, targetPath: string): string {
+  const rel = relative(cwd, targetPath);
+
+  if (!rel) return '.';
+
+  return rel.split(sep).join('/');
 }
 
 async function mapWithConcurrency<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -514,7 +539,7 @@ async function fetchCollectionIcons({ set, names }: { set: string; names: string
   return result;
 }
 
-async function listUnusedGeneratedIconFiles({
+async function listUnusedGeneratedIconFilesWithSize({
   dir,
   header,
   keepPaths,
@@ -522,7 +547,7 @@ async function listUnusedGeneratedIconFiles({
   dir: string;
   header: string;
   keepPaths: Set<string>;
-}): Promise<string[]> {
+}): Promise<Array<{ path: string; bytes: number }>> {
   let entries;
 
   try {
@@ -533,14 +558,14 @@ async function listUnusedGeneratedIconFiles({
     throw error;
   }
 
-  const subdirs: Promise<string[]>[] = [];
+  const subdirs: Promise<Array<{ path: string; bytes: number }>>[] = [];
   const candidateFiles: string[] = [];
 
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
 
     if (entry.isDirectory()) {
-      subdirs.push(listUnusedGeneratedIconFiles({ dir: fullPath, header, keepPaths }));
+      subdirs.push(listUnusedGeneratedIconFilesWithSize({ dir: fullPath, header, keepPaths }));
       continue;
     }
 
@@ -552,13 +577,13 @@ async function listUnusedGeneratedIconFiles({
     candidateFiles.push(fullPath);
   }
 
-  const unused: string[] = [];
+  const unused: Array<{ path: string; bytes: number }> = [];
 
   await mapWithConcurrency(candidateFiles, IO_CONCURRENCY, async filePath => {
-    const contents = await readTextIfExists(filePath);
+    const buf = await readBufferIfExists(filePath);
 
-    if (contents !== null && contents.startsWith(header)) {
-      unused.push(filePath);
+    if (buf !== null && buf.toString('utf8').startsWith(header)) {
+      unused.push({ path: filePath, bytes: buf.byteLength });
     }
   });
 
@@ -571,6 +596,16 @@ async function listUnusedGeneratedIconFiles({
   }
 
   return unused;
+}
+
+async function listUnusedGeneratedIconFiles(options: {
+  dir: string;
+  header: string;
+  keepPaths: Set<string>;
+}): Promise<string[]> {
+  const files = await listUnusedGeneratedIconFilesWithSize(options);
+
+  return files.map(item => item.path);
 }
 
 async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> {
@@ -604,6 +639,33 @@ async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> 
   await removeEmptyDirsAsync(dirname(absDir), absStop);
 }
 
+function renderIconFromData({
+  ref,
+  data,
+  resolved,
+}: {
+  ref: IconRef;
+  data: IconifyIcon;
+  resolved: ResolvedIconifyGenOptions;
+}): string {
+  const heightEm = `${Number(resolved.scale.toFixed(6))}em`;
+  const svg = iconToSVG(data, resolved.sizeMode === 'aspect' ? { height: heightEm } : { width: heightEm, height: heightEm });
+  const viewBox = svg.attributes.viewBox || '0 0 24 24';
+
+  return renderIconFile({
+    ref,
+    body: svg.body,
+    viewBox,
+    width: svg.attributes.width ?? heightEm,
+    height: svg.attributes.height ?? heightEm,
+    format: resolved.format,
+    renderMode: resolved.renderMode,
+    header: resolved.header,
+    defaultProps: resolved.defaultProps,
+    forwardRef: resolved.forwardRef,
+  });
+}
+
 async function writeRenderedIconAsync({
   ref,
   data,
@@ -617,24 +679,7 @@ async function writeRenderedIconAsync({
   resolved: ResolvedIconifyGenOptions;
   ensuredDirs: Set<string>;
 }): Promise<'written' | 'unchanged'> {
-  const heightEm = `${Number(resolved.scale.toFixed(6))}em`;
-  const svg = iconToSVG(data, resolved.sizeMode === 'aspect' ? { height: heightEm } : { width: heightEm, height: heightEm });
-  const viewBox = svg.attributes.viewBox || '0 0 24 24';
-  const width = svg.attributes.width ?? heightEm;
-  const height = svg.attributes.height ?? heightEm;
-
-  const contents = renderIconFile({
-    ref,
-    body: svg.body,
-    viewBox,
-    width,
-    height,
-    format: resolved.format,
-    renderMode: resolved.renderMode,
-    header: resolved.header,
-    defaultProps: resolved.defaultProps,
-    forwardRef: resolved.forwardRef,
-  });
+  const contents = renderIconFromData({ ref, data, resolved });
 
   const existing = await readTextIfExists(filePath);
   const previous = existing === null ? '' : existing.includes('\r') ? existing.replace(/\r\n/g, '\n') : existing;
@@ -800,6 +845,197 @@ async function pruneFilePaths({
   }
 
   return filePaths.length;
+}
+
+export async function inspectIcons(options: IconifyGenOptions = {}): Promise<InspectIconsResult> {
+  const resolved = resolveOptions(options);
+  const { refs, fileRefs } = await scanIconImportsWithIndexAsync({
+    srcDirs: resolved.srcDirs,
+    outDir: resolved.outDir,
+    prefix: resolved.prefix,
+    ignore: resolved.ignore,
+  });
+
+  const iconImporters = new Map<string, string[]>();
+
+  for (const [filePath, foundRefs] of fileRefs) {
+    const relFile = toRelativePosix(resolved.cwd, filePath);
+
+    for (const ref of foundRefs) {
+      const key = iconKey(ref);
+      const list = iconImporters.get(key);
+
+      if (list) {
+        list.push(relFile);
+      } else {
+        iconImporters.set(key, [relFile]);
+      }
+    }
+  }
+
+  for (const list of iconImporters.values()) {
+    list.sort((a, b) => a.localeCompare(b));
+  }
+
+  const extension = `.${resolved.format}`;
+  const keepPaths = new Set<string>();
+  const setsNeedingLocalLookup = new Set<string>();
+
+  for (const ref of refs) {
+    keepPaths.add(resolve(join(resolved.outDir, ref.set, `${ref.name}${extension}`)));
+
+    if (!resolved.customCollections[ref.set]) {
+      setsNeedingLocalLookup.add(ref.set);
+    }
+  }
+
+  const [localCollections, unusedRaw] = await Promise.all([
+    loadLocalCollectionsParallel({
+      sets: setsNeedingLocalLookup,
+      cwd: resolved.cwd,
+    }),
+    listUnusedGeneratedIconFilesWithSize({
+      dir: resolved.outDir,
+      header: resolved.header,
+      keepPaths,
+    }),
+  ]);
+
+  const customDirListingCache = new Map<string, Map<string, string> | null>();
+  const indexedRefs = refs.map((ref, index) => ({ ref, index }));
+  const icons = new Array<InspectedIcon>(refs.length);
+
+  await mapWithConcurrency(indexedRefs, IO_CONCURRENCY, async ({ ref, index }) => {
+    const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
+    const relFile = toRelativePosix(resolved.cwd, filePath);
+    const customCollection = resolved.customCollections[ref.set];
+    const localCollection = customCollection ? null : (localCollections.get(ref.set) ?? null);
+    const source: IconSourceType = customCollection ? 'custom' : localCollection ? 'local' : 'remote';
+
+    const buf = await readBufferIfExists(filePath);
+    const bytes = buf ? buf.byteLength : 0;
+    let status: IconDiskStatus;
+
+    if (buf === null) {
+      status = 'missing';
+    } else {
+      const existingText = buf.toString('utf8');
+      const normalizedExisting = existingText.includes('\r')
+        ? existingText.replace(/\r\n/g, '\n')
+        : existingText;
+
+      if (source === 'custom' && customCollection) {
+        try {
+          const data = await loadCustomSvgIcon({
+            dir: customCollection.dir,
+            currentColor: customCollection.currentColor,
+            ref,
+            dirListingCache: customDirListingCache,
+          });
+          const expected = renderIconFromData({ ref, data, resolved });
+          status = normalizedExisting === expected ? 'synced' : 'out-of-date';
+        } catch {
+          status = 'out-of-date';
+        }
+      } else if (source === 'local' && localCollection) {
+        const data = getIconData(localCollection, ref.name);
+
+        if (!data) {
+          status = 'out-of-date';
+        } else {
+          const expected = renderIconFromData({ ref, data, resolved });
+          status = normalizedExisting === expected ? 'synced' : 'out-of-date';
+        }
+      } else {
+        status = normalizedExisting.startsWith(resolved.header) ? 'synced' : 'out-of-date';
+      }
+    }
+
+    icons[index] = {
+      set: ref.set,
+      name: ref.name,
+      id: `${ref.set}:${ref.name}`,
+      source,
+      status,
+      file: relFile,
+      bytes,
+      importedBy: iconImporters.get(iconKey(ref)) ?? [],
+    };
+  });
+
+  const unused: UnusedIconFile[] = unusedRaw
+    .map(item => ({
+      file: toRelativePosix(resolved.cwd, item.path),
+      bytes: item.bytes,
+    }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+
+  const setStatsMap = new Map<string, IconSetStats>();
+  let totalBytes = 0;
+  let totalSynced = 0;
+  let totalMissing = 0;
+  let totalOutOfDate = 0;
+
+  for (const icon of icons) {
+    totalBytes += icon.bytes;
+
+    if (icon.status === 'synced') totalSynced += 1;
+    else if (icon.status === 'missing') totalMissing += 1;
+    else totalOutOfDate += 1;
+
+    let setStats = setStatsMap.get(icon.set);
+
+    if (!setStats) {
+      setStats = {
+        set: icon.set,
+        source: icon.source,
+        count: 0,
+        bytes: 0,
+        synced: 0,
+        missing: 0,
+        outOfDate: 0,
+      };
+      setStatsMap.set(icon.set, setStats);
+    }
+
+    setStats.count += 1;
+    setStats.bytes += icon.bytes;
+
+    if (icon.status === 'synced') setStats.synced += 1;
+    else if (icon.status === 'missing') setStats.missing += 1;
+    else setStats.outOfDate += 1;
+  }
+
+  const sets = [...setStatsMap.values()].sort((a, b) => a.set.localeCompare(b.set));
+  const largest = icons
+    .filter(icon => icon.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes || a.set.localeCompare(b.set) || a.name.localeCompare(b.name))
+    .slice(0, LARGEST_ICONS_LIMIT);
+
+  const unusedBytes = unused.reduce((sum, item) => sum + item.bytes, 0);
+  const outOfSyncCount = totalMissing + totalOutOfDate + unused.length;
+
+  return {
+    outDir: toRelativePosix(resolved.cwd, resolved.outDir),
+    prefix: resolved.prefix,
+    format: resolved.format,
+    icons,
+    sets,
+    unused,
+    largest,
+    totals: {
+      icons: icons.length,
+      sets: sets.length,
+      bytes: totalBytes,
+      synced: totalSynced,
+      missing: totalMissing,
+      outOfDate: totalOutOfDate,
+      unused: unused.length,
+      unusedBytes,
+      outOfSync: outOfSyncCount,
+    },
+    outOfSync: outOfSyncCount > 0,
+  };
 }
 
 export async function generateIcons(options: IconifyGenOptions = {}): Promise<GenerateIconsResult> {
@@ -1225,6 +1461,204 @@ export function formatSummary(result: GenerateIconsResult): string {
   const fetchedSuffix = result.fetched > 0 ? ` (${result.fetched} fetched)` : '';
 
   return `Icons: ${result.written} written${fetchedSuffix}, ${result.unchanged} unchanged, ${result.pruned} pruned (${result.total} used).`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function formatStatusCounts({
+  synced,
+  missing,
+  outOfDate,
+  unused = 0,
+}: {
+  synced: number;
+  missing: number;
+  outOfDate: number;
+  unused?: number;
+}): string {
+  if (missing === 0 && outOfDate === 0 && unused === 0) {
+    return synced > 0 ? 'all synced' : 'none';
+  }
+
+  const parts: string[] = [];
+
+  if (synced > 0) parts.push(`${synced} synced`);
+  if (missing > 0) parts.push(`${missing} missing`);
+  if (outOfDate > 0) parts.push(`${outOfDate} out-of-date`);
+  if (unused > 0) parts.push(`${unused} unused`);
+
+  return parts.join(', ');
+}
+
+export function formatInspectList(
+  result: InspectIconsResult,
+  options: { showFiles?: boolean } = {},
+): string {
+  const { showFiles = false } = options;
+  const lines: string[] = [];
+
+  if (result.icons.length === 0) {
+    lines.push('No icon imports found.');
+  } else {
+    const nameWidth = Math.max(...result.icons.map(icon => icon.name.length));
+    const statusWidth = Math.max(...result.icons.map(icon => icon.status.length));
+    const fileCountLabels = result.icons.map(icon => pluralize(icon.importedBy.length, 'file'));
+    const fileCountWidth = Math.max(...fileCountLabels.map(label => label.length));
+    const sizeLabels = result.icons.map(icon => (icon.status === 'missing' ? '-' : formatBytes(icon.bytes)));
+    const sizeWidth = Math.max(...sizeLabels.map(label => label.length));
+
+    const iconsBySet = new Map<string, InspectedIcon[]>();
+
+    for (const icon of result.icons) {
+      const group = iconsBySet.get(icon.set);
+
+      if (group) {
+        group.push(icon);
+      } else {
+        iconsBySet.set(icon.set, [icon]);
+      }
+    }
+
+    for (let s = 0; s < result.sets.length; s += 1) {
+      const setStats = result.sets[s]!;
+      const group = iconsBySet.get(setStats.set) ?? [];
+
+      if (s > 0) lines.push('');
+
+      lines.push(
+        `${setStats.set} (${setStats.source} · ${pluralize(setStats.count, 'icon')} · ${formatBytes(setStats.bytes)})`,
+      );
+
+      for (const icon of group) {
+        const countLabel = pluralize(icon.importedBy.length, 'file');
+        const sizeLabel = icon.status === 'missing' ? '-' : formatBytes(icon.bytes);
+
+        lines.push(
+          `  ${icon.name.padEnd(nameWidth)}  ${icon.status.padEnd(statusWidth)}  ${countLabel.padEnd(fileCountWidth)}  ${sizeLabel.padStart(sizeWidth)}`,
+        );
+
+        if (showFiles) {
+          for (const file of icon.importedBy) {
+            lines.push(`    ${file}`);
+          }
+        }
+      }
+    }
+  }
+
+  if (result.unused.length > 0) {
+    lines.push('');
+    lines.push(`Unused generated files (${result.unused.length} · ${formatBytes(result.totals.unusedBytes)}):`);
+
+    for (const item of result.unused) {
+      lines.push(`  ${item.file} (${formatBytes(item.bytes)})`);
+    }
+  }
+
+  if (result.icons.length > 0 || result.unused.length > 0) {
+    lines.push('');
+    const statusText = formatStatusCounts({
+      synced: result.totals.synced,
+      missing: result.totals.missing,
+      outOfDate: result.totals.outOfDate,
+      unused: result.totals.unused,
+    });
+    const outOfSyncSuffix = result.totals.outOfSync > 0 ? ` (${result.totals.outOfSync} out of sync)` : '';
+
+    lines.push(
+      `Total: ${pluralize(result.totals.icons, 'icon')} across ${pluralize(result.totals.sets, 'set')} (${formatBytes(result.totals.bytes)}) · ${statusText}${outOfSyncSuffix}`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
+export function formatInspectStats(result: InspectIconsResult): string {
+  const lines: string[] = [];
+
+  if (result.icons.length === 0 && result.unused.length === 0) {
+    return 'No icon imports found.';
+  }
+
+  const footprint =
+    result.totals.bytes >= 1024
+      ? `${formatBytes(result.totals.bytes)} (${result.totals.bytes.toLocaleString('en-US')} B)`
+      : formatBytes(result.totals.bytes);
+  const statusText = formatStatusCounts({
+    synced: result.totals.synced,
+    missing: result.totals.missing,
+    outOfDate: result.totals.outOfDate,
+    unused: result.totals.unused,
+  });
+  const outOfSyncSuffix = result.totals.outOfSync > 0 ? ` (${result.totals.outOfSync} out of sync)` : '';
+
+  lines.push('iconify-gen stats');
+  lines.push('');
+  lines.push(`  Icons:      ${result.totals.icons} (${pluralize(result.totals.sets, 'set')})`);
+  lines.push(`  Footprint:  ${footprint}`);
+  lines.push(`  Status:     ${statusText}${outOfSyncSuffix}`);
+
+  if (result.sets.length > 0) {
+    lines.push('');
+    lines.push('By icon set:');
+
+    const setWidth = Math.max('Set'.length, ...result.sets.map(item => item.set.length));
+    const sourceWidth = Math.max('Source'.length, ...result.sets.map(item => item.source.length));
+    const countWidth = Math.max('Icons'.length, ...result.sets.map(item => String(item.count).length));
+    const sizeWidth = Math.max('Size'.length, ...result.sets.map(item => formatBytes(item.bytes).length));
+
+    lines.push(
+      `  ${'Set'.padEnd(setWidth)}  ${'Source'.padEnd(sourceWidth)}  ${'Icons'.padStart(countWidth)}  ${'Size'.padStart(sizeWidth)}  Status`,
+    );
+
+    for (const setStats of result.sets) {
+      const setStatus = formatStatusCounts({
+        synced: setStats.synced,
+        missing: setStats.missing,
+        outOfDate: setStats.outOfDate,
+      });
+
+      lines.push(
+        `  ${setStats.set.padEnd(setWidth)}  ${setStats.source.padEnd(sourceWidth)}  ${String(setStats.count).padStart(countWidth)}  ${formatBytes(setStats.bytes).padStart(sizeWidth)}  ${setStatus}`,
+      );
+    }
+  }
+
+  if (result.largest.length > 0) {
+    lines.push('');
+    lines.push('Largest icons:');
+
+    const idWidth = Math.max(...result.largest.map(icon => icon.id.length));
+    const sizeWidth = Math.max(...result.largest.map(icon => formatBytes(icon.bytes).length));
+
+    for (let i = 0; i < result.largest.length; i += 1) {
+      const icon = result.largest[i]!;
+      lines.push(
+        `  ${i + 1}. ${icon.id.padEnd(idWidth)}  ${formatBytes(icon.bytes).padStart(sizeWidth)}  (${pluralize(icon.importedBy.length, 'file')})`,
+      );
+    }
+  }
+
+  if (result.unused.length > 0) {
+    lines.push('');
+    lines.push(`Unused generated files (${result.unused.length} · ${formatBytes(result.totals.unusedBytes)}):`);
+
+    for (const item of result.unused) {
+      lines.push(`  ${item.file} (${formatBytes(item.bytes)})`);
+    }
+  }
+
+  return lines.join('\n');
 }
 
 export { iconKey };

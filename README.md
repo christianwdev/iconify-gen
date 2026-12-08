@@ -187,6 +187,29 @@ npx iconify-gen --watch
 
 # Verify generated icons are up to date in CI
 npx iconify-gen --check
+
+# List used icons grouped by set (status, import count, disk size, unused files)
+npx iconify-gen list
+
+# Include importing source file paths for each icon
+npx iconify-gen list --files
+
+# Show summary stats (per-set breakdown, footprint, largest icons, sync status)
+npx iconify-gen list --stats
+# or shorthand:
+npx iconify-gen --stats
+
+# Machine-readable JSON output for tooling and CI
+npx iconify-gen list --json
+```
+
+You can also inspect icon usage programmatically via `inspectIcons(options?)`:
+
+```ts
+import { inspectIcons } from 'iconify-gen';
+
+const report = await inspectIcons();
+console.log(report.totals, report.sets, report.largest, report.unused);
 ```
 
 ## Configuration
