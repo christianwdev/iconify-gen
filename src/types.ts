@@ -4,10 +4,44 @@ export type IconFramework = 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
 
 export type RenderMode = 'jsx' | 'raw';
 
+export type IconSource = 'local' | 'fetch' | 'custom';
+
+export type SvgTransformContext = {
+  set: string;
+  name: string;
+  source: IconSource;
+};
+
+export type SvgTransform = (svg: string, ctx: SvgTransformContext) => string | Promise<string>;
+
+export type SizeMode = 'square' | 'aspect';
+
+export type DefaultSvgProps = Record<string, string | number | boolean>;
+
+export type CustomCollectionConfig =
+  | string
+  | {
+      dir: string;
+      currentColor?: boolean;
+    };
+
+export type ResolvedCustomCollection = {
+  dir: string;
+  currentColor: boolean;
+};
+
+export type IconLocation = {
+  file: string;
+  line: number;
+};
+
 export type IconRef = {
   set: string;
   name: string;
+  locations?: IconLocation[];
 };
+
+export type BarrelStatus = 'written' | 'unchanged' | 'removed';
 
 export type IconifyGenOptions = {
   cwd?: string;
@@ -19,9 +53,18 @@ export type IconifyGenOptions = {
   renderMode?: RenderMode;
   check?: boolean;
   fetch?: boolean;
-  customCollections?: Record<string, string>;
+  customCollections?: Record<string, CustomCollectionConfig>;
+  currentColor?: boolean;
+  defaultProps?: DefaultSvgProps;
+  scale?: number;
+  sizeMode?: SizeMode;
+  forwardRef?: boolean;
+  include?: string[];
+  barrel?: boolean | string;
   ignore?: string[];
   header?: string;
+  dts?: boolean | string;
+  transformSvg?: SvgTransform;
 };
 
 export type ResolvedIconifyGenOptions = {
@@ -34,9 +77,18 @@ export type ResolvedIconifyGenOptions = {
   renderMode: RenderMode;
   check: boolean;
   fetch: boolean;
-  customCollections: Record<string, string>;
+  customCollections: Record<string, ResolvedCustomCollection>;
+  currentColor: boolean;
+  defaultProps: DefaultSvgProps;
+  scale: number;
+  sizeMode: SizeMode;
+  forwardRef: boolean;
+  include: IconRef[];
+  barrel: string | null;
   ignore: Set<string>;
   header: string;
+  dts: string | null;
+  transformSvg?: SvgTransform;
 };
 
 export type GenerateIconsResult = {
@@ -47,6 +99,9 @@ export type GenerateIconsResult = {
   total: number;
   outOfDate: boolean;
   icons: IconRef[];
+  barrel?: BarrelStatus;
+  dtsPath?: string;
+  dtsWritten?: boolean;
 };
 
 export type IconSourceType = 'local' | 'custom' | 'remote';

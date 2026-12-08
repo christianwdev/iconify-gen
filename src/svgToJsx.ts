@@ -22,6 +22,26 @@ const TAG_REGEX = /<([a-zA-Z][\w:-]*)(\s[^<>]*?)?(\s*\/?)>/g;
 const ATTR_REGEX = /\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const URL_REF_REGEX = /url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/g;
 const STYLE_TAG_REGEX = /<style(\s[^<>]*?)?>([\s\S]*?)<\/style>/gi;
+const COMMENT_REGEX = /<!--[\s\S]*?-->/g;
+const CSS_PAINT_DECL_REGEX = /(^|[;{\s])(fill|stroke)(\s*:\s*)([^;{}]+)/gi;
+const HEX_COLOR_REGEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNC_COLOR_REGEX = /^(?:rgba?|hsla?|hwb|oklab|oklch|lab|lch|color)\([^)]*\)$/i;
+const NAMED_COLOR_REGEX = /^[a-z]+$/i;
+const IMPORTANT_SUFFIX_REGEX = /\s+!important$/i;
+const PRESERVED_PAINT_KEYWORDS = new Set([
+  'none',
+  'transparent',
+  'inherit',
+  'currentcolor',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+  'context-fill',
+  'context-stroke',
+  'freeze',
+  'remove',
+]);
 
 export type SvgToJsxOptions = {
   scopeIds?: boolean;
@@ -434,4 +454,81 @@ export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; 
     hasIds: true,
     ids,
   };
+}
+
+function normalizePaintValue({
+  rawValue,
+  allowImportant = false,
+}: {
+  rawValue: string;
+  allowImportant?: boolean;
+}): string | null {
+  const trimmed = rawValue.trim();
+  const important = allowImportant ? (IMPORTANT_SUFFIX_REGEX.exec(trimmed)?.[0] ?? '') : '';
+  const color = important ? trimmed.slice(0, -important.length).trim() : trimmed;
+  const lower = color.toLowerCase();
+
+  if (!color || PRESERVED_PAINT_KEYWORDS.has(lower) || lower.startsWith('url(') || lower.startsWith('var(')) {
+    return null;
+  }
+
+  return HEX_COLOR_REGEX.test(color) || FUNC_COLOR_REGEX.test(color) || NAMED_COLOR_REGEX.test(color)
+    ? `currentColor${important}`
+    : null;
+}
+
+function normalizeCssPaint(cssContent: string): string {
+  return cssContent.replace(
+    CSS_PAINT_DECL_REGEX,
+    (full, prefix: string, prop: string, colon: string, rawVal: string) => {
+      const next = normalizePaintValue({ rawValue: rawVal, allowImportant: true });
+
+      return next ? `${prefix}${prop}${colon}${next}${/\s*$/.exec(rawVal)?.[0] ?? ''}` : full;
+    },
+  );
+}
+
+export function normalizeSvgCurrentColor(body: string): string {
+  const placeholders: string[] = [];
+  const stash = (value: string) => `__ICONIFY_GEN_CC_${placeholders.push(value) - 1}__`;
+
+  let work = body.includes('<!--') ? body.replace(COMMENT_REGEX, stash) : body;
+
+  if (work.includes('<style') || work.includes('<STYLE')) {
+    work = work.replace(STYLE_TAG_REGEX, (_full, attrs: string | undefined, css: string) =>
+      stash(`<style${attrs ?? ''}>${normalizeCssPaint(css)}</style>`),
+    );
+  }
+
+  work = work.replace(TAG_REGEX, (full, tag: string, rawAttrs: string | undefined, closing: string) => {
+    if (!rawAttrs) return full;
+
+    const attrs = rawAttrs.replace(
+      ATTR_REGEX,
+      (attrMatch, name: string, dq: string | undefined, sq: string | undefined) => {
+        const quote = dq !== undefined ? '"' : "'";
+        const value = dq ?? sq ?? '';
+
+        if (name === 'fill' || name === 'stroke') {
+          const next = normalizePaintValue({ rawValue: value });
+
+          return next ? ` ${name}=${quote}${next}${quote}` : attrMatch;
+        }
+
+        if (name === 'style') {
+          const next = normalizeCssPaint(value);
+
+          return next !== value ? ` style=${quote}${next}${quote}` : attrMatch;
+        }
+
+        return attrMatch;
+      },
+    );
+
+    return `<${tag}${attrs}${closing}>`;
+  });
+
+  return placeholders.length === 0
+    ? work
+    : work.replace(/__ICONIFY_GEN_CC_(\d+)__/g, (_match, index: string) => placeholders[Number(index)] ?? '');
 }
