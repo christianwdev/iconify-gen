@@ -24,45 +24,32 @@ Options:
   -h, --help            Show this help message
 `;
 
-function preprocessBarrelArg(args: string[]): { normalizedArgs: string[]; barrel?: boolean | string } {
+async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
   const normalizedArgs: string[] = [];
   let barrel: boolean | string | undefined;
 
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i]!;
 
     if (arg === '--') {
-      normalizedArgs.push(...args.slice(i));
+      normalizedArgs.push(...rawArgs.slice(i));
       break;
     }
 
-    if (arg === '--barrel') {
-      const next = args[i + 1];
-
-      if (next !== undefined && !next.startsWith('-')) {
-        barrel = next === 'true' ? true : next === 'false' ? false : next;
-        i += 1;
-      } else {
-        barrel = true;
-      }
-
-      continue;
-    }
-
-    if (arg.startsWith('--barrel=')) {
-      const val = arg.slice('--barrel='.length);
-      barrel = val === '' || val === 'true' ? true : val === 'false' ? false : val;
+    if (arg === '--barrel' || arg.startsWith('--barrel=')) {
+      const raw = arg.startsWith('--barrel=')
+        ? arg.slice('--barrel='.length)
+        : rawArgs[i + 1] && !rawArgs[i + 1]!.startsWith('-')
+          ? rawArgs[++i]!
+          : 'true';
+      barrel = raw === '' || raw === 'true' ? true : raw === 'false' ? false : raw;
       continue;
     }
 
     normalizedArgs.push(arg);
   }
 
-  return { normalizedArgs, barrel };
-}
-
-async function main(): Promise<void> {
-  const { normalizedArgs, barrel } = preprocessBarrelArg(process.argv.slice(2));
   const { values } = parseArgs({
     args: normalizedArgs,
     options: {
@@ -130,26 +117,18 @@ async function main(): Promise<void> {
     options.customCollections = customCollections;
   }
 
-  if (values.include && values.include.length > 0) {
-    options.include = values.include;
-  }
+  if (values.include?.length) options.include = values.include;
+  if (barrel !== undefined) options.barrel = barrel;
 
-  if (barrel !== undefined) {
-    options.barrel = barrel;
-  }
-
-  if (values.watch) {
-    try {
+  try {
+    if (values.watch) {
       const handle = watchIcons({
         ...options,
         onSync: result => {
-          if (!values.quiet && result.outOfDate) {
-            console.log(`[iconify-gen] ${formatSummary(result)}`);
-          }
+          if (!values.quiet && result.outOfDate) console.log(`[iconify-gen] ${formatSummary(result)}`);
         },
         onError: error => {
-          const message = error instanceof Error ? error.message : String(error);
-          console.error(`[iconify-gen] ${message}`);
+          console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
         },
       });
 
@@ -162,30 +141,18 @@ async function main(): Promise<void> {
 
       process.on('SIGINT', stop);
       process.on('SIGTERM', stop);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`[iconify-gen] ${message}`);
-      process.exit(1);
+
+      return;
     }
 
-    return;
-  }
-
-  try {
     const result = await generateIcons({ ...options, check: values.check });
 
     if (values.check && result.outOfDate) {
-      const details: string[] = [];
-
-      if (result.written > 0 || result.pruned > 0) {
-        details.push(`${result.written} missing/changed, ${result.pruned} unused`);
-      }
-
-      if (result.barrel === 'written') {
-        details.push('barrel missing/changed');
-      } else if (result.barrel === 'removed') {
-        details.push('barrel unused');
-      }
+      const details = [
+        result.written + result.pruned > 0 && `${result.written} missing/changed, ${result.pruned} unused`,
+        result.barrel === 'written' && 'barrel missing/changed',
+        result.barrel === 'removed' && 'barrel unused',
+      ].filter(Boolean);
 
       console.error(`Icons are out of date: ${details.join(', ')}. Run "iconify-gen" to sync.`);
       process.exit(1);
@@ -193,8 +160,7 @@ async function main(): Promise<void> {
 
     if (!values.quiet) console.log(formatSummary(result));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[iconify-gen] ${message}`);
+    console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 }

@@ -128,49 +128,6 @@ ${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
 
 const BARREL_RESERVED_EXPORTS = new Set(['icons', 'getIcon', 'IconName']);
 
-function isTypeScriptBarrel(barrelPath: string, format: IconFormat): boolean {
-  const lower = barrelPath.toLowerCase();
-
-  if (lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
-    return true;
-  }
-
-  if (lower.endsWith('.js') || lower.endsWith('.jsx') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
-    return false;
-  }
-
-  return format === 'tsx';
-}
-
-function toPosixRelativeImport(fromDir: string, targetPathWithoutExt: string): string {
-  const rel = relative(fromDir, targetPathWithoutExt).replace(/\\/g, '/');
-
-  if (rel.startsWith('./') || rel.startsWith('../')) return rel;
-
-  return `./${rel}`;
-}
-
-function allocateBarrelIdentifier(ref: IconRef, used: Set<string>): string {
-  const base = toComponentName(`${ref.set}-${ref.name}`);
-
-  if (!used.has(base)) {
-    used.add(base);
-
-    return base;
-  }
-
-  let suffix = 2;
-
-  while (used.has(`${base}_${suffix}`)) {
-    suffix += 1;
-  }
-
-  const unique = `${base}_${suffix}`;
-  used.add(unique);
-
-  return unique;
-}
-
 export function renderBarrelFile({
   refs,
   outDir,
@@ -184,74 +141,38 @@ export function renderBarrelFile({
   format: IconFormat;
   header: string;
 }): string {
-  const isTs = isTypeScriptBarrel(barrelPath, format);
-  const sortedRefs = [...refs].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
-
-  if (sortedRefs.length === 0) {
-    if (isTs) {
-      return `${header}
-export const icons = {} as const;
-
-export type IconName = keyof typeof icons;
-
-export function getIcon<K extends IconName>(name: K): (typeof icons)[K] {
-  return icons[name];
-}
-`;
-    }
-
-    return `${header}
-export const icons = {};
-
-export function getIcon(name) {
-  return icons[name];
-}
-`;
-  }
-
+  const ext = barrelPath.toLowerCase();
+  const isTs = /\.[mc]?tsx?$/.test(ext) || (!/\.[mc]?jsx?$/.test(ext) && format === 'tsx');
   const fromDir = dirname(barrelPath);
   const usedNames = new Set(BARREL_RESERVED_EXPORTS);
-  const entries = sortedRefs.map(ref => {
-    const identifier = allocateBarrelIdentifier(ref, usedNames);
-    const importPath = toPosixRelativeImport(fromDir, join(outDir, ref.set, ref.name));
-    const key = `${ref.set}:${ref.name}`;
 
-    return { identifier, importPath, key };
-  });
+  const entries = [...refs]
+    .sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name))
+    .map(ref => {
+      const base = toComponentName(`${ref.set}-${ref.name}`);
+      let identifier = base;
 
-  const imports = entries.map(entry => `import ${entry.identifier} from '${entry.importPath}';`).join('\n');
-  const namedExports = entries.map(entry => entry.identifier).join(', ');
-  const mapEntries = entries.map(entry => `  '${entry.key}': ${entry.identifier},`).join('\n');
+      for (let suffix = 2; usedNames.has(identifier); suffix += 1) {
+        identifier = `${base}_${suffix}`;
+      }
 
-  if (isTs) {
-    return `${header}
-${imports}
+      usedNames.add(identifier);
 
-export { ${namedExports} };
+      const rel = relative(fromDir, join(outDir, ref.set, ref.name)).replace(/\\/g, '/');
+      const importPath = /^\.\.?\//.test(rel) ? rel : `./${rel}`;
 
-export const icons = {
-${mapEntries}
-} as const;
+      return { identifier, importPath, key: `${ref.set}:${ref.name}` };
+    });
 
-export type IconName = keyof typeof icons;
+  const importsBlock =
+    entries.length > 0
+      ? `${entries.map(e => `import ${e.identifier} from '${e.importPath}';`).join('\n')}\n\nexport { ${entries.map(e => e.identifier).join(', ')} };\n\n`
+      : '';
+  const mapBody =
+    entries.length > 0 ? `{\n${entries.map(e => `  '${e.key}': ${e.identifier},`).join('\n')}\n}` : '{}';
+  const tail = isTs
+    ? ` as const;\n\nexport type IconName = keyof typeof icons;\n\nexport function getIcon<K extends IconName>(name: K): (typeof icons)[K] {\n  return icons[name];\n}\n`
+    : `;\n\nexport function getIcon(name) {\n  return icons[name];\n}\n`;
 
-export function getIcon<K extends IconName>(name: K): (typeof icons)[K] {
-  return icons[name];
-}
-`;
-  }
-
-  return `${header}
-${imports}
-
-export { ${namedExports} };
-
-export const icons = {
-${mapEntries}
-};
-
-export function getIcon(name) {
-  return icons[name];
-}
-`;
+  return `${header}\n${importsBlock}export const icons = ${mapBody}${tail}`;
 }
