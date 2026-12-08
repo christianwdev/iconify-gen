@@ -8,8 +8,11 @@ import ts from 'typescript';
 import {
   convertSvgBodyToJsx,
   createIncrementalSyncer,
+  DEFAULT_HEADER,
   formatSummary,
   generateIcons,
+  parseIconRef,
+  renderBarrelFile,
   renderIconFile,
   scanIconImports,
   scanIconImportsAsync,
@@ -864,6 +867,8 @@ describe('framework integrations & CLI', () => {
     const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
     assert.ok(help.includes('--fetch'));
     assert.ok(help.includes('--custom'));
+    assert.ok(help.includes('--include'));
+    assert.ok(help.includes('--barrel'));
 
     const root = createTempProject();
     mkdirSync(join(root, 'svg'), { recursive: true });
@@ -877,6 +882,75 @@ describe('framework integrations & CLI', () => {
 
     assert.ok(output.includes('1 written'));
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), true);
+  });
+
+  it('CLI supports repeatable --include, --barrel (default & custom path), --check, and malformed --include errors', () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const root = createTempProject();
+
+    const genOutput = execFileSync(
+      process.execPath,
+      [cliPath, '--include', 'mdi:home', '--include', 'mdi/bell', '--barrel'],
+      { cwd: root, encoding: 'utf8' },
+    );
+
+    assert.ok(genOutput.includes('2 written'));
+    assert.ok(genOutput.includes('barrel updated'));
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), true);
+
+    const barrelPath = join(root, 'src', 'icons', 'index.ts');
+    assert.equal(existsSync(barrelPath), true);
+    const barrelSource = readFileSync(barrelPath, 'utf8');
+    assert.ok(barrelSource.includes("'mdi:bell': MdiBell,"));
+    assert.ok(barrelSource.includes("'mdi:home': MdiHome,"));
+    assertValidTsx(barrelSource, 'index.ts');
+
+    // --check passes when up to date
+    const checkOk = execFileSync(
+      process.execPath,
+      [cliPath, '--include', 'mdi:home', '--include', 'mdi/bell', '--barrel', '--check'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.ok(checkOk.includes('2 unchanged'));
+
+    // Removing the barrel causes --check to fail with a clear barrel message
+    rmSync(barrelPath);
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [cliPath, '--include', 'mdi:home', '--include', 'mdi/bell', '--barrel', '--check'],
+          { cwd: root, encoding: 'utf8', stdio: 'pipe' },
+        ),
+      error => {
+        const stderr = String((error as { stderr?: string | Buffer }).stderr ?? '');
+        assert.ok(stderr.includes('barrel missing/changed'));
+        return true;
+      },
+    );
+
+    // Custom --barrel path
+    const customBarrel = join(root, 'src', 'lib', 'icon-map.ts');
+    execFileSync(
+      process.execPath,
+      [cliPath, '--include', 'mdi:home', '--barrel', './src/lib/icon-map.ts'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(existsSync(customBarrel), true);
+    assert.ok(readFileSync(customBarrel, 'utf8').includes("import MdiHome from '../icons/mdi/home';"));
+
+    // Malformed --include fails cleanly
+    assert.throws(
+      () => execFileSync(process.execPath, [cliPath, '--include', 'not-valid'], { cwd: root, encoding: 'utf8', stdio: 'pipe' }),
+      error => {
+        const stderr = String((error as { stderr?: string | Buffer }).stderr ?? '');
+        assert.ok(stderr.includes('Invalid include icon "not-valid"'));
+        return true;
+      },
+    );
   });
 });
 
@@ -1004,5 +1078,424 @@ describe('async scanner & incremental syncer', () => {
     assert.equal(recovered.total, 1);
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), false);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+  });
+});
+
+describe('include option & typed barrel', () => {
+  it('parseIconRef parses set:name and set/name formats and rejects malformed entries', () => {
+    assert.deepEqual(parseIconRef('mdi:home'), { set: 'mdi', name: 'home' });
+    assert.deepEqual(parseIconRef('solar/star-linear'), { set: 'solar', name: 'star-linear' });
+    assert.deepEqual(parseIconRef('  MDI:Arrow_Left  '), { set: 'mdi', name: 'arrow_left' });
+
+    for (const bad of ['', '   ', 'mdi', 'mdi:', ':home', 'mdi/a/b', 'mdi:a/b', '../mdi/home', 'mdi/..', 'mdi:bad name']) {
+      assert.throws(() => parseIconRef(bad), /Invalid include icon/);
+    }
+  });
+
+  it('merges include with scanned imports across local, custom, and fetched icons and never prunes included icons', async () => {
+    const root = createTempProject();
+    const appFile = join(root, 'src', 'App.tsx');
+    const svgDir = join(root, 'assets');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(join(svgDir, 'mark.svg'), '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+
+    writeFileSync(
+      appFile,
+      `
+        import Home from '~icons/mdi/home';
+        import Check from '~icons/mdi/check';
+      `,
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          prefix: 'solar',
+          width: 24,
+          height: 24,
+          icons: {
+            'star-linear': { body: '<path fill="currentColor" d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/>' },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    const first = await generateIcons({
+      cwd: root,
+      fetch: true,
+      customCollections: { brand: './assets' },
+      include: ['mdi:home', 'mdi/bell', 'solar/star-linear', 'brand:mark', 'MDI:HOME'],
+    });
+
+    assert.equal(first.written, 5);
+    assert.equal(first.fetched, 1);
+    assert.equal(first.pruned, 0);
+    assert.equal(first.total, 5);
+    assert.deepEqual(first.icons, [
+      { set: 'brand', name: 'mark' },
+      { set: 'mdi', name: 'bell' },
+      { set: 'mdi', name: 'check' },
+      { set: 'mdi', name: 'home' },
+      { set: 'solar', name: 'star-linear' },
+    ]);
+
+    // Remove ALL static imports from source: only mdi:check (not in include) should be pruned!
+    writeFileSync(appFile, 'export const Empty = () => null;\n');
+
+    const afterRemove = await generateIcons({
+      cwd: root,
+      fetch: false,
+      customCollections: { brand: './assets' },
+      include: ['mdi:home', 'mdi/bell', 'solar/star-linear', 'brand:mark'],
+    });
+
+    assert.equal(afterRemove.written, 0);
+    assert.equal(afterRemove.unchanged, 4);
+    assert.equal(afterRemove.pruned, 1);
+    assert.equal(afterRemove.total, 4);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'solar', 'star-linear.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'mark.tsx')), true);
+  });
+
+  it('validates malformed include entries and config file options', async () => {
+    const root = createTempProject();
+
+    await assert.rejects(
+      () => generateIcons({ cwd: root, include: ['mdi:home', 'malformed-entry'] }),
+      /Invalid include icon "malformed-entry"/,
+    );
+
+    await assert.rejects(
+      () => generateIcons({ cwd: root, barrel: '   ' }),
+      /Invalid "barrel" option/,
+    );
+
+    writeFileSync(join(root, 'iconify-gen.config.json'), JSON.stringify({ include: 'mdi:home' }));
+    await assert.rejects(() => generateIcons({ cwd: root }), /Invalid "include" option in config/);
+
+    writeFileSync(join(root, 'iconify-gen.config.json'), JSON.stringify({ barrel: 123 }));
+    await assert.rejects(() => generateIcons({ cwd: root }), /Invalid "barrel" option in config/);
+  });
+
+  it('emits a strictly typed TS barrel and plain JS barrel, handles collisions, --check, and zero-icon removal', async () => {
+    const root = createTempProject();
+    writeFileSync(
+      join(root, 'iconify-gen.config.json'),
+      JSON.stringify({
+        include: ['mdi:home', 'mdi/arrow-left', 'mdi:delete'],
+        barrel: true,
+      }),
+    );
+
+    const checkInitial = await generateIcons({ cwd: root, check: true });
+    assert.equal(checkInitial.written, 3);
+    assert.equal(checkInitial.barrel, 'written');
+    assert.equal(checkInitial.outOfDate, true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'index.ts')), false);
+
+    const generated = await generateIcons({ cwd: root });
+    assert.equal(generated.written, 3);
+    assert.equal(generated.barrel, 'written');
+    assert.equal(generated.outOfDate, true);
+    assert.ok(formatSummary(generated).includes('barrel updated'));
+
+    const barrelPath = join(root, 'src', 'icons', 'index.ts');
+    const barrelSource = readFileSync(barrelPath, 'utf8');
+    assert.ok(barrelSource.startsWith(DEFAULT_HEADER));
+    assert.ok(barrelSource.includes("import MdiArrowLeft from './mdi/arrow-left';"));
+    assert.ok(barrelSource.includes("import MdiDelete from './mdi/delete';"));
+    assert.ok(barrelSource.includes("import MdiHome from './mdi/home';"));
+    assert.ok(barrelSource.includes('export { MdiArrowLeft, MdiDelete, MdiHome };'));
+    assert.ok(barrelSource.includes("'mdi:arrow-left': MdiArrowLeft,"));
+    assert.ok(barrelSource.includes("'mdi:delete': MdiDelete,"));
+    assert.ok(barrelSource.includes("'mdi:home': MdiHome,"));
+    assert.ok(barrelSource.includes('} as const;'));
+    assert.ok(barrelSource.includes('export type IconName = keyof typeof icons;'));
+    assert.ok(barrelSource.includes('export function getIcon<K extends IconName>(name: K): (typeof icons)[K]'));
+    assertValidTsx(barrelSource, 'index.ts');
+
+    // Full TypeScript semantic typecheck against generated icons + barrel
+    const reactStubPath = join(root, 'react-stub.d.ts');
+    const validConsumerPath = join(root, 'src', 'valid-consumer.ts');
+    const invalidConsumerPath = join(root, 'src', 'invalid-consumer.ts');
+    writeFileSync(
+      reactStubPath,
+      [
+        "declare module 'react' {",
+        '  export type SVGProps<T> = Record<string, unknown>;',
+        '  export function useId(): string;',
+        '}',
+        'declare namespace JSX {',
+        '  interface IntrinsicElements { [elemName: string]: unknown; }',
+        '}',
+      ].join('\n'),
+    );
+    writeFileSync(
+      validConsumerPath,
+      [
+        "import { getIcon, icons, MdiHome, type IconName } from './icons';",
+        "const name: IconName = 'mdi:home';",
+        'export const A = icons[name];',
+        "export const B = getIcon('mdi:arrow-left');",
+        'export const C = MdiHome;',
+      ].join('\n'),
+    );
+    writeFileSync(
+      invalidConsumerPath,
+      [
+        "import { getIcon, type IconName } from './icons';",
+        "export const badName: IconName = 'mdi:not-generated';",
+        "export const badCall = getIcon('mdi:not-generated');",
+      ].join('\n'),
+    );
+
+    const compilerOptions: ts.CompilerOptions = {
+      jsx: ts.JsxEmit.ReactJSX,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+    };
+
+    const validProgram = ts.createProgram([reactStubPath, barrelPath, validConsumerPath], compilerOptions);
+    const validDiagnostics = ts
+      .getPreEmitDiagnostics(validProgram)
+      .filter(d => d.file && (resolve(d.file.fileName) === resolve(barrelPath) || resolve(d.file.fileName) === resolve(validConsumerPath)))
+      .map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+    assert.deepEqual(validDiagnostics, [], `Expected barrel and valid consumer to typecheck cleanly`);
+
+    const invalidProgram = ts.createProgram([reactStubPath, barrelPath, invalidConsumerPath], compilerOptions);
+    const invalidDiagnostics = ts
+      .getPreEmitDiagnostics(invalidProgram)
+      .filter(d => d.file && resolve(d.file.fileName) === resolve(invalidConsumerPath))
+      .map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+    assert.equal(invalidDiagnostics.length, 2, 'Expected invalid IconName usage to fail typechecking');
+
+    // Clean up temporary consumer test files before remaining assertions
+    rmSync(reactStubPath);
+    rmSync(validConsumerPath);
+    rmSync(invalidConsumerPath);
+
+    // Clean second run & --check
+    const checkClean = await generateIcons({ cwd: root, check: true });
+    assert.equal(checkClean.written, 0);
+    assert.equal(checkClean.unchanged, 3);
+    assert.equal(checkClean.barrel, 'unchanged');
+    assert.equal(checkClean.outOfDate, false);
+
+    // Modifying the barrel makes --check fail without modifying disk
+    writeFileSync(barrelPath, `${DEFAULT_HEADER}\nexport const icons = {} as const;\n`);
+    const checkStaleBarrel = await generateIcons({ cwd: root, check: true });
+    assert.equal(checkStaleBarrel.written, 0);
+    assert.equal(checkStaleBarrel.unchanged, 3);
+    assert.equal(checkStaleBarrel.pruned, 0);
+    assert.equal(checkStaleBarrel.barrel, 'written');
+    assert.equal(checkStaleBarrel.outOfDate, true);
+
+    // Syncing restores barrel
+    const restored = await generateIcons({ cwd: root });
+    assert.equal(restored.written, 0);
+    assert.equal(restored.barrel, 'written');
+    assert.equal(restored.outOfDate, true);
+
+    // Zero icons remain: --check flags stale barrel without deleting, normal run deletes barrel cleanly
+    const checkZero = await generateIcons({ cwd: root, include: [], barrel: true, check: true });
+    assert.equal(checkZero.pruned, 3);
+    assert.equal(checkZero.barrel, 'removed');
+    assert.equal(checkZero.outOfDate, true);
+    assert.equal(existsSync(barrelPath), true);
+
+    const prunedZero = await generateIcons({ cwd: root, include: [], barrel: true });
+    assert.equal(prunedZero.pruned, 3);
+    assert.equal(prunedZero.total, 0);
+    assert.equal(prunedZero.barrel, 'removed');
+    assert.equal(prunedZero.outOfDate, true);
+    assert.ok(formatSummary(prunedZero).includes('barrel removed'));
+    assert.equal(existsSync(barrelPath), false);
+
+    // Re-running at zero icons is a clean no-op
+    const zeroAgain = await generateIcons({ cwd: root, include: [], barrel: true, check: true });
+    assert.equal(zeroAgain.outOfDate, false);
+    assert.equal(zeroAgain.barrel, 'unchanged');
+
+    // JSX format emits <outDir>/index.js without TS syntax
+    const jsResult = await generateIcons({
+      cwd: root,
+      format: 'jsx',
+      include: ['mdi:home'],
+      barrel: true,
+    });
+    assert.equal(jsResult.written, 1);
+    assert.equal(jsResult.barrel, 'written');
+    const jsBarrelPath = join(root, 'src', 'icons', 'index.js');
+    assert.equal(existsSync(jsBarrelPath), true);
+    const jsBarrelSource = readFileSync(jsBarrelPath, 'utf8');
+    assert.ok(jsBarrelSource.startsWith(DEFAULT_HEADER));
+    assert.equal(jsBarrelSource.includes('as const'), false);
+    assert.equal(jsBarrelSource.includes('export type'), false);
+    assert.ok(jsBarrelSource.includes('export function getIcon(name)'));
+    assertValidTsx(jsBarrelSource, 'index.js');
+
+    // Identifier collision disambiguation & digit-leading sets in renderBarrelFile
+    const collided = renderBarrelFile({
+      refs: [
+        { set: '3d', name: '24-hours' },
+        { set: 'foo-bar', name: 'baz' },
+        { set: 'foo', name: 'bar-baz' },
+        { set: 'icon', name: 'name' },
+      ],
+      outDir: join(root, 'src', 'icons'),
+      barrelPath: join(root, 'src', 'icons', 'index.ts'),
+      format: 'tsx',
+      header: DEFAULT_HEADER,
+    });
+    assert.ok(collided.includes("import Icon3d24Hours from './3d/24-hours';"));
+    assert.ok(collided.includes("import FooBarBaz from './foo/bar-baz';"));
+    assert.ok(collided.includes("import FooBarBaz_2 from './foo-bar/baz';"));
+    assert.ok(collided.includes("import IconName_2 from './icon/name';"));
+    assertValidTsx(collided, 'collided.ts');
+  });
+
+  it('never treats a .tsx barrel inside outDir as an unused icon component and supports barrels outside outDir', async () => {
+    const root = createTempProject();
+
+    // Case 1: .tsx barrel inside outDir (would match .tsx pruning filter if not protected!)
+    const insideResult = await generateIcons({
+      cwd: root,
+      include: ['mdi:home'],
+      barrel: 'src/icons/index.tsx',
+    });
+    assert.equal(insideResult.written, 1);
+    assert.equal(insideResult.pruned, 0);
+    assert.equal(insideResult.barrel, 'written');
+
+    const tsxBarrelPath = join(root, 'src', 'icons', 'index.tsx');
+    assert.equal(existsSync(tsxBarrelPath), true);
+
+    const secondInside = await generateIcons({
+      cwd: root,
+      include: ['mdi:home'],
+      barrel: 'src/icons/index.tsx',
+      check: true,
+    });
+    assert.equal(secondInside.pruned, 0);
+    assert.equal(secondInside.barrel, 'unchanged');
+    assert.equal(secondInside.outOfDate, false);
+    assert.equal(existsSync(tsxBarrelPath), true);
+
+    // Case 2: barrel outside outDir (inside src/) uses relative POSIX imports and isn't scanned
+    const outsideResult = await generateIcons({
+      cwd: root,
+      include: ['mdi:home', 'mdi:bell'],
+      barrel: 'src/lib/icon-registry.ts',
+    });
+    assert.equal(outsideResult.barrel, 'written');
+    const outsideBarrel = readFileSync(join(root, 'src', 'lib', 'icon-registry.ts'), 'utf8');
+    assert.ok(outsideBarrel.includes("import MdiBell from '../icons/mdi/bell';"));
+    assert.ok(outsideBarrel.includes("import MdiHome from '../icons/mdi/home';"));
+    assertValidTsx(outsideBarrel, 'icon-registry.ts');
+  });
+
+  it('createIncrementalSyncer preserves included icons, updates barrel on add/remove, refreshes included custom SVGs, and removes barrel at zero icons', async () => {
+    const root = createTempProject();
+    const appFile = join(root, 'src', 'App.tsx');
+    const svgDir = join(root, 'assets');
+    mkdirSync(svgDir, { recursive: true });
+    const brandSvg = join(svgDir, 'badge.svg');
+    writeFileSync(brandSvg, '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>');
+
+    writeFileSync(
+      appFile,
+      `
+        import Home from '~icons/mdi/home';
+        import Check from '~icons/mdi/check';
+      `,
+    );
+
+    const barrelPath = join(root, 'src', 'icons', 'index.ts');
+    const syncer = createIncrementalSyncer({
+      cwd: root,
+      customCollections: { brand: './assets' },
+      include: ['mdi:home', 'brand:badge'],
+      barrel: true,
+    });
+
+    const init = await syncer.fullSync();
+    assert.equal(init.written, 3);
+    assert.equal(init.total, 3);
+    assert.equal(init.barrel, 'written');
+    assert.equal(existsSync(barrelPath), true);
+    let barrelSrc = readFileSync(barrelPath, 'utf8');
+    assert.ok(barrelSrc.includes("'brand:badge': BrandBadge,"));
+    assert.ok(barrelSrc.includes("'mdi:check': MdiCheck,"));
+    assert.ok(barrelSrc.includes("'mdi:home': MdiHome,"));
+
+    // Removing mdi:home (which is in include) and mdi:check (not in include) while adding mdi:bell:
+    // mdi:home must NOT be pruned, mdi:check MUST be pruned, mdi:bell MUST be added, and barrel MUST update!
+    writeFileSync(appFile, "import Bell from '~icons/mdi/bell';\n");
+    const editRes = await syncer.syncPaths([appFile]);
+    assert.equal(editRes.written, 1);
+    assert.equal(editRes.pruned, 1);
+    assert.equal(editRes.total, 3);
+    assert.equal(editRes.barrel, 'written');
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), false);
+
+    barrelSrc = readFileSync(barrelPath, 'utf8');
+    assert.ok(barrelSrc.includes("'brand:badge': BrandBadge,"));
+    assert.ok(barrelSrc.includes("'mdi:bell': MdiBell,"));
+    assert.ok(barrelSrc.includes("'mdi:home': MdiHome,"));
+    assert.equal(barrelSrc.includes('mdi:check'), false);
+    assertValidTsx(barrelSrc, 'index.ts');
+
+    // Editing included custom SVG (not imported in any source file) still refreshes its component!
+    writeFileSync(brandSvg, '<svg viewBox="0 0 16 16"><rect width="16" height="16"/></svg>');
+    const svgEditRes = await syncer.syncPaths([brandSvg]);
+    assert.equal(svgEditRes.written, 1);
+    assert.equal(svgEditRes.pruned, 0);
+    assert.ok(readFileSync(join(root, 'src', 'icons', 'brand', 'badge.tsx'), 'utf8').includes('<rect'));
+
+    // Removing all source imports still preserves included icons and barrel
+    writeFileSync(appFile, 'export const Empty = () => null;\n');
+    const clearSrcRes = await syncer.syncPaths([appFile]);
+    assert.equal(clearSrcRes.pruned, 1); // mdi:bell pruned
+    assert.equal(clearSrcRes.total, 2); // brand:badge + mdi:home remain
+    assert.equal(clearSrcRes.barrel, 'written');
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'badge.tsx')), true);
+    assert.equal(existsSync(barrelPath), true);
+
+    // Syncer with no include removes barrel cleanly when the last source icon is removed
+    const root2 = createTempProject();
+    const app2 = join(root2, 'src', 'App.tsx');
+    const barrel2 = join(root2, 'src', 'lib', 'barrel.ts');
+    writeFileSync(app2, "import Home from '~icons/mdi/home';\n");
+
+    const syncer2 = createIncrementalSyncer({ cwd: root2, barrel: 'src/lib/barrel.ts' });
+    const init2 = await syncer2.fullSync();
+    assert.equal(init2.written, 1);
+    assert.equal(init2.barrel, 'written');
+    assert.equal(existsSync(barrel2), true);
+
+    // Watch events targeting the barrel file itself are ignored as a no-op
+    const barrelEventRes = await syncer2.syncPaths([barrel2]);
+    assert.equal(barrelEventRes.written, 0);
+    assert.equal(barrelEventRes.pruned, 0);
+    assert.equal(barrelEventRes.outOfDate, false);
+
+    // Removing the last icon removes the barrel too
+    writeFileSync(app2, 'export const Empty = () => null;\n');
+    const removeLastRes = await syncer2.syncPaths([app2]);
+    assert.equal(removeLastRes.pruned, 1);
+    assert.equal(removeLastRes.total, 0);
+    assert.equal(removeLastRes.barrel, 'removed');
+    assert.equal(removeLastRes.outOfDate, true);
+    assert.equal(existsSync(barrel2), false);
   });
 });

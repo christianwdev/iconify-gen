@@ -7,6 +7,8 @@ export type IconRef = {
   name: string;
 };
 
+export type BarrelStatus = 'written' | 'unchanged' | 'removed';
+
 export type IconifyGenOptions = {
   cwd?: string;
   src?: string | string[];
@@ -17,6 +19,8 @@ export type IconifyGenOptions = {
   check?: boolean;
   fetch?: boolean;
   customCollections?: Record<string, string>;
+  include?: string[];
+  barrel?: boolean | string;
   ignore?: string[];
   header?: string;
 };
@@ -31,6 +35,8 @@ export type ResolvedIconifyGenOptions = {
   check: boolean;
   fetch: boolean;
   customCollections: Record<string, string>;
+  include: IconRef[];
+  barrel: string | null;
   ignore: Set<string>;
   header: string;
 };
@@ -43,6 +49,7 @@ export type GenerateIconsResult = {
   total: number;
   outOfDate: boolean;
   icons: IconRef[];
+  barrel?: BarrelStatus;
 };
 
 export type WatchIconsOptions = IconifyGenOptions & {
