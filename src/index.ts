@@ -1,6 +1,7 @@
 export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
+  DEFAULT_HTML_HEADER,
   formatSummary,
   generateIcons,
   loadConfig,
@@ -8,9 +9,17 @@ export {
   watchIcons,
 } from './generator.js';
 export type { IncrementalIconSyncer } from './generator.js';
-export { renderIconFile, toComponentName } from './render.js';
+export {
+  getDefaultHeader,
+  getIconFileExtension,
+  ICON_FRAMEWORKS,
+  isIconFramework,
+  renderIconFile,
+  toComponentName,
+} from './render.js';
 export {
   extractIconRefsFromSource,
+  extractSfcScriptContent,
   scanFileForIcons,
   scanIconImports,
   scanIconImportsAsync,
@@ -26,6 +35,7 @@ export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
   GenerateIconsResult,
   IconFormat,
+  IconFramework,
   IconifyGenOptions,
   IconRef,
   RenderMode,

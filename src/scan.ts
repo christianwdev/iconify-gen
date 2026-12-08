@@ -3,7 +3,21 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IconRef } from './types.js';
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
+const SOURCE_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.mts',
+  '.cts',
+  '.mjs',
+  '.cjs',
+  '.vue',
+  '.svelte',
+]);
+const SFC_EXTENSIONS = new Set(['.vue', '.svelte']);
+const SFC_SCRIPT_OR_COMMENT_REGEX =
+  /<!--[\s\S]*?-->|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/>|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>([\s\S]*?)<\/script>/gi;
 const READ_CONCURRENCY = 64;
 
 function escapeRegExp(value: string): string {
@@ -15,14 +29,37 @@ export function hasSourceExtension(fileName: string): boolean {
 
   if (dot === -1) return false;
 
-  return SOURCE_EXTENSIONS.has(fileName.slice(dot));
+  return SOURCE_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+}
+
+export function isSfcFile(fileName: string): boolean {
+  const dot = fileName.lastIndexOf('.');
+
+  if (dot === -1) return false;
+
+  return SFC_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+}
+
+export function extractSfcScriptContent(source: string): string {
+  SFC_SCRIPT_OR_COMMENT_REGEX.lastIndex = 0;
+
+  const blocks: string[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = SFC_SCRIPT_OR_COMMENT_REGEX.exec(source))) {
+    if (match[1]) {
+      blocks.push(match[1]);
+    }
+  }
+
+  return blocks.join('\n');
 }
 
 export function buildImportPattern(prefix: string): RegExp {
   const escapedPrefix = escapeRegExp(prefix.replace(/\/+$/, ''));
 
   return new RegExp(
-    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.[jt]sx?)?['"]`,
+    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.(?:[jt]sx?|vue|svelte))?['"]`,
     'gi',
   );
 }
@@ -96,10 +133,19 @@ export function stripJsComments(source: string): string {
   return chunkStart < len ? out + source.slice(chunkStart) : out;
 }
 
-export function extractIconRefsFromSource(raw: string, prefix: string, pattern?: RegExp): IconRef[] {
+export function extractIconRefsFromSource(
+  raw: string,
+  prefix: string,
+  pattern?: RegExp,
+  filePath?: string,
+): IconRef[] {
   if (!raw.includes(prefix)) return [];
 
-  const clean = stripJsComments(raw);
+  const source = filePath && isSfcFile(filePath) ? extractSfcScriptContent(raw) : raw;
+
+  if (!source.includes(prefix)) return [];
+
+  const clean = stripJsComments(source);
   const regex = pattern ?? buildImportPattern(prefix);
   regex.lastIndex = 0;
 
@@ -140,7 +186,7 @@ export async function scanFileForIcons({
 
   if (!buf.includes(needle)) return [];
 
-  return extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+  return extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath);
 }
 
 function collectSourceFilesSync({
@@ -249,7 +295,7 @@ export function scanIconImports({
 
     if (!buf.includes(prefixBuf)) continue;
 
-    for (const ref of extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern)) {
+    for (const ref of extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath)) {
       const key = `${ref.set}/${ref.name}`;
 
       if (seen.has(key)) continue;
@@ -309,7 +355,7 @@ export async function scanIconImportsWithIndexAsync({
 
         if (!buf.includes(prefixBuf)) continue;
 
-        const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+        const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath);
 
         if (found.length === 0) continue;
 

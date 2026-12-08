@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { formatSummary, generateIcons, watchIcons } from './generator.js';
+import { ICON_FRAMEWORKS, isIconFramework } from './render.js';
 import type { IconFormat, IconifyGenOptions, RenderMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
@@ -12,8 +13,9 @@ Options:
   --src <dir>         Source directory to scan (repeatable, default: src)
   --out <dir>         Output directory for generated icons (default: src/icons)
   --prefix <prefix>   Import prefix to match (default: ~icons)
+  --framework <name>  Target framework: react, preact, solid, vue, svelte (default: react)
   --format <tsx|jsx>  Output component format (default: tsx)
-  --raw               Use dangerouslySetInnerHTML instead of JSX SVG elements
+  --raw               Use raw innerHTML/v-html/@html injection instead of SVG elements
   --fetch             Fetch missing icon sets from api.iconify.design when not installed locally
   --custom <set=dir>  Map a custom icon set prefix to a local SVG directory (repeatable)
   --check             Verify generated icons are up to date without writing (CI mode)
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
       src: { type: 'string', multiple: true },
       out: { type: 'string' },
       prefix: { type: 'string' },
+      framework: { type: 'string' },
       format: { type: 'string' },
       raw: { type: 'boolean', default: false },
       fetch: { type: 'boolean', default: false },
@@ -55,6 +58,17 @@ async function main(): Promise<void> {
   if (values.out) options.outDir = values.out;
 
   if (values.prefix) options.prefix = values.prefix;
+
+  if (values.framework !== undefined) {
+    if (!isIconFramework(values.framework)) {
+      console.error(
+        `Invalid --framework "${values.framework}". Expected one of: ${ICON_FRAMEWORKS.join(', ')}.`,
+      );
+      process.exit(1);
+    }
+
+    options.framework = values.framework;
+  }
 
   if (values.format !== undefined) {
     if (values.format !== 'tsx' && values.format !== 'jsx') {

@@ -1,3 +1,5 @@
+import type { IconFramework } from './types.js';
+
 const SVG_ATTR_MAP: Record<string, string> = {
   class: 'className',
   crossorigin: 'crossOrigin',
@@ -24,6 +26,7 @@ const STYLE_TAG_REGEX = /<style(\s[^<>]*?)?>([\s\S]*?)<\/style>/gi;
 export type SvgToJsxOptions = {
   scopeIds?: boolean;
   idVar?: string;
+  framework?: IconFramework;
 };
 
 export type SvgToJsxResult = {
@@ -38,6 +41,34 @@ function toCamelCase(input: string): string {
 
 function escapeTemplateLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/"/g, '&quot;');
+}
+
+function escapeVueAttrExpr(expr: string): string {
+  return expr.replace(/"/g, '\\u0022');
+}
+
+function usesNativeSvgAttributes(framework: IconFramework): boolean {
+  return framework === 'solid' || framework === 'vue' || framework === 'svelte';
+}
+
+function formatStaticAttr(attrName: string, value: string, framework: IconFramework): string {
+  if (framework === 'vue' || framework === 'svelte') {
+    return ` ${attrName}="${escapeHtmlAttr(value)}"`;
+  }
+
+  return ` ${attrName}=${JSON.stringify(value)}`;
+}
+
+function formatDynamicAttr(attrName: string, expr: string, framework: IconFramework): string {
+  if (framework === 'vue') {
+    return ` :${attrName}="${escapeVueAttrExpr(expr)}"`;
+  }
+
+  return ` ${attrName}={${expr}}`;
 }
 
 function convertSvgAttributeName(name: string): string {
@@ -154,28 +185,47 @@ function convertStyleAttribute(rawStyle: string, definedIds: Set<string>, idVar:
   return ` style={{ ${entries.join(', ')} }}`;
 }
 
-function convertAttributesToJsx(rawAttrs: string, definedIds: Set<string>, idVar: string): string {
+function convertAttributesToJsx(
+  rawAttrs: string,
+  definedIds: Set<string>,
+  idVar: string,
+  framework: IconFramework,
+): string {
+  const nativeAttrs = usesNativeSvgAttributes(framework);
+
   return rawAttrs.replace(
     ATTR_REGEX,
     (_attrMatch, attrName: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
       const value = doubleQuoted ?? singleQuoted ?? '';
 
       if (attrName === 'style') {
-        return convertStyleAttribute(value, definedIds, idVar);
+        if (!nativeAttrs) {
+          return convertStyleAttribute(value, definedIds, idVar);
+        }
+
+        if (definedIds.size > 0 && value.includes('url(')) {
+          const rewritten = rewriteUrlRefsToTemplate(value, definedIds, idVar);
+
+          if (rewritten.changed) {
+            return formatDynamicAttr('style', rewritten.template, framework);
+          }
+        }
+
+        return formatStaticAttr('style', value, framework);
       }
 
-      const jsxAttrName = convertSvgAttributeName(attrName);
+      const outAttrName = nativeAttrs ? attrName : convertSvgAttributeName(attrName);
 
       if (definedIds.size > 0) {
         if (attrName === 'id' && definedIds.has(value)) {
-          return ` id={\`\${${idVar}}-${escapeTemplateLiteral(value)}\`}`;
+          return formatDynamicAttr(outAttrName, `\`\${${idVar}}-${escapeTemplateLiteral(value)}\``, framework);
         }
 
-        if ((jsxAttrName === 'href' || jsxAttrName === 'xlinkHref') && value.startsWith('#')) {
+        if ((attrName === 'href' || attrName === 'xlink:href') && value.startsWith('#')) {
           const refId = value.slice(1);
 
           if (definedIds.has(refId)) {
-            return ` ${jsxAttrName}={\`#\${${idVar}}-${escapeTemplateLiteral(refId)}\`}`;
+            return formatDynamicAttr(outAttrName, `\`#\${${idVar}}-${escapeTemplateLiteral(refId)}\``, framework);
           }
         }
 
@@ -183,12 +233,12 @@ function convertAttributesToJsx(rawAttrs: string, definedIds: Set<string>, idVar
           const rewritten = rewriteUrlRefsToTemplate(value, definedIds, idVar);
 
           if (rewritten.changed) {
-            return ` ${jsxAttrName}={${rewritten.template}}`;
+            return formatDynamicAttr(outAttrName, rewritten.template, framework);
           }
         }
       }
 
-      return ` ${jsxAttrName}=${JSON.stringify(value)}`;
+      return formatStaticAttr(outAttrName, value, framework);
     },
   );
 }
@@ -196,6 +246,7 @@ function convertAttributesToJsx(rawAttrs: string, definedIds: Set<string>, idVar
 export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {}): SvgToJsxResult {
   const scopeIds = options.scopeIds ?? true;
   const idVar = options.idVar ?? 'id';
+  const framework = options.framework ?? 'react';
   const withoutComments = body.includes('<!--') ? body.replace(/<!--[\s\S]*?-->/g, '') : body;
   const ids = scopeIds ? extractSvgIds(withoutComments) : [];
   const definedIds = new Set(ids);
@@ -206,19 +257,31 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
     ? withoutComments.replace(
         STYLE_TAG_REGEX,
         (_full, rawAttrs: string | undefined, cssContent: string) => {
-          const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar) : '';
+          const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar, framework) : '';
           let contentExpr = JSON.stringify(cssContent);
+          let hasScopedCss = false;
 
           if (definedIds.size > 0 && cssContent.includes('url(')) {
             const rewritten = rewriteUrlRefsToTemplate(cssContent, definedIds, idVar);
 
             if (rewritten.changed) {
               contentExpr = rewritten.template;
+              hasScopedCss = true;
             }
           }
 
           const placeholder = `__ICONIFY_GEN_STYLE_${stylePlaceholders.length}__`;
-          stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
+
+          if (framework === 'vue') {
+            stylePlaceholders.push(`<component :is="'style'"${convertedAttrs}>{{ ${contentExpr} }}</component>`);
+          } else if (framework === 'svelte') {
+            const styleExpr = hasScopedCss
+              ? `\`<style${escapeTemplateLiteral(rawAttrs ?? '')}>${scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar)}</style>\``
+              : JSON.stringify(`<style${rawAttrs ?? ''}>${cssContent}</style>`);
+            stylePlaceholders.push(`{@html ${styleExpr}}`);
+          } else {
+            stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
+          }
 
           return placeholder;
         },
@@ -230,7 +293,7 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
     (_full, tag: string, rawAttrs: string | undefined, closing: string) => {
       if (!rawAttrs) return `<${tag}${closing}>`;
 
-      const convertedAttrs = convertAttributesToJsx(rawAttrs, definedIds, idVar);
+      const convertedAttrs = convertAttributesToJsx(rawAttrs, definedIds, idVar, framework);
 
       return `<${tag}${convertedAttrs}${closing}>`;
     },
