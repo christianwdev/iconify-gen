@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,10 +10,14 @@ import {
   createIncrementalSyncer,
   DEFAULT_HEADER,
   detectProjectSetup,
+  formatBytes,
   formatInitSummary,
+  formatInspectList,
+  formatInspectStats,
   formatSummary,
   generateIcons,
   initProject,
+  inspectIcons,
   parseJsonc,
   renderDtsFile,
   renderIconFile,
@@ -23,6 +27,7 @@ import {
   toComponentName,
   updateTsConfigPaths,
 } from '../src/index.js';
+import type { InspectIconsResult } from '../src/index.js';
 import { withIconifyGen } from '../src/next.js';
 import { iconifyGen } from '../src/vite.js';
 
@@ -847,6 +852,7 @@ describe('framework integrations & CLI', () => {
           "const direct = require('./dist/next.js');",
           'console.log(JSON.stringify({',
           '  generateIcons: typeof main.generateIcons,',
+          '  inspectIcons: typeof main.inspectIcons,',
           '  iconifyGen: typeof vite.iconifyGen,',
           '  withIconifyGen: typeof next.withIconifyGen,',
           '  directDefault: typeof direct.default,',
@@ -858,6 +864,7 @@ describe('framework integrations & CLI', () => {
 
     assert.deepEqual(JSON.parse(output.trim()), {
       generateIcons: 'function',
+      inspectIcons: 'function',
       iconifyGen: 'function',
       withIconifyGen: 'function',
       directDefault: 'function',
@@ -1011,6 +1018,349 @@ describe('async scanner & incremental syncer', () => {
     assert.equal(recovered.total, 1);
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), false);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+  });
+});
+
+describe('inspectIcons & CLI inspection (list / --stats / --json)', () => {
+  it('inspects local, custom, and remote icons, tracks importers, statuses, unused files, and stats', async () => {
+    const root = createTempProject();
+    const nestedDir = join(root, 'src', 'components');
+    const svgDir = join(root, 'assets', 'svg');
+    mkdirSync(nestedDir, { recursive: true });
+    mkdirSync(svgDir, { recursive: true });
+
+    const logoSvgPath = join(svgDir, 'logo.svg');
+    writeFileSync(
+      logoSvgPath,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+        <defs><linearGradient id="g"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient></defs>
+        <rect width="32" height="32" fill="url(#g)"/>
+        <circle cx="16" cy="16" r="10" fill="#38bdf8"/>
+      </svg>`,
+    );
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Check from '~icons/mdi/check';
+        import Logo from '~icons/brand/logo';
+        import Star from '~icons/lucide/star';
+      `,
+    );
+
+    writeFileSync(
+      join(nestedDir, 'Nav.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Logo from '~icons/brand/logo';
+      `,
+    );
+
+    // Hand-written file in outDir (must NOT be flagged as unused)
+    mkdirSync(join(root, 'src', 'icons'), { recursive: true });
+    writeFileSync(join(root, 'src', 'icons', 'custom-helper.tsx'), 'export const Helper = () => null;\n');
+
+    // Before generating: all icons should be missing, 0 bytes, offline (no fetch)
+    globalThis.fetch = (async () => {
+      throw new Error('inspectIcons must never call fetch()');
+    }) as typeof fetch;
+
+    const before = await inspectIcons({
+      cwd: root,
+      customCollections: { brand: './assets/svg' },
+    });
+
+    assert.equal(before.outDir, 'src/icons');
+    assert.equal(before.prefix, '~icons');
+    assert.equal(before.format, 'tsx');
+    assert.equal(before.outOfSync, true);
+    assert.equal(before.totals.icons, 4);
+    assert.equal(before.totals.sets, 3);
+    assert.equal(before.totals.bytes, 0);
+    assert.equal(before.totals.missing, 4);
+    assert.equal(before.totals.synced, 0);
+    assert.equal(before.totals.outOfDate, 0);
+    assert.equal(before.totals.unused, 0);
+    assert.equal(before.totals.outOfSync, 4);
+    assert.deepEqual(before.largest, []);
+
+    const byIdBefore = new Map(before.icons.map(icon => [icon.id, icon]));
+    assert.equal(byIdBefore.get('brand:logo')?.source, 'custom');
+    assert.equal(byIdBefore.get('mdi:home')?.source, 'local');
+    assert.equal(byIdBefore.get('lucide:star')?.source, 'remote');
+    assert.deepEqual(byIdBefore.get('mdi:home')?.importedBy, ['src/App.tsx', 'src/components/Nav.tsx']);
+    assert.deepEqual(byIdBefore.get('brand:logo')?.importedBy, ['src/App.tsx', 'src/components/Nav.tsx']);
+    assert.deepEqual(byIdBefore.get('mdi:check')?.importedBy, ['src/App.tsx']);
+
+    // Now generate all icons (mocking fetch only for generateIcons)
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          prefix: 'lucide',
+          width: 24,
+          height: 24,
+          icons: {
+            star: { body: '<path fill="none" stroke="currentColor" d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/>' },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    await generateIcons({
+      cwd: root,
+      fetch: true,
+      customCollections: { brand: './assets/svg' },
+    });
+
+    // inspectIcons must remain 100% offline even with remote icons on disk
+    globalThis.fetch = (async () => {
+      throw new Error('inspectIcons must stay offline');
+    }) as typeof fetch;
+
+    const synced = await inspectIcons({
+      cwd: root,
+      customCollections: { brand: './assets/svg' },
+    });
+
+    assert.equal(synced.outOfSync, false);
+    assert.equal(synced.totals.icons, 4);
+    assert.equal(synced.totals.synced, 4);
+    assert.equal(synced.totals.missing, 0);
+    assert.equal(synced.totals.outOfDate, 0);
+    assert.equal(synced.totals.unused, 0);
+    assert.equal(synced.totals.outOfSync, 0);
+    assert.ok(synced.totals.bytes > 0);
+    assert.equal(synced.largest.length, 4);
+    assert.ok(synced.largest[0]!.bytes >= synced.largest[1]!.bytes);
+
+    assert.deepEqual(
+      synced.sets.map(s => ({ set: s.set, source: s.source, count: s.count, synced: s.synced })),
+      [
+        { set: 'brand', source: 'custom', count: 1, synced: 1 },
+        { set: 'lucide', source: 'remote', count: 1, synced: 1 },
+        { set: 'mdi', source: 'local', count: 2, synced: 2 },
+      ],
+    );
+
+    // Introduce drift:
+    // 1. Modify custom SVG so brand:logo becomes out-of-date
+    writeFileSync(logoSvgPath, '<svg viewBox="0 0 32 32"><rect width="32" height="32"/></svg>');
+    // 2. Corrupt generated local icon so mdi:check becomes out-of-date
+    writeFileSync(join(root, 'src', 'icons', 'mdi', 'check.tsx'), `${DEFAULT_HEADER}\nexport default function Check() { return null; }\n`);
+    // 3. Add an unused generated icon file
+    const unusedPath = join(root, 'src', 'icons', 'mdi', 'bell.tsx');
+    const unusedContent = `${DEFAULT_HEADER}\nexport default function Bell() { return null; }\n`;
+    writeFileSync(unusedPath, unusedContent);
+    // 4. Add a new missing icon import
+    writeFileSync(join(nestedDir, 'Nav.tsx'), "import Home from '~icons/mdi/home';\nimport Logo from '~icons/brand/logo';\nimport Alert from '~icons/mdi/alert';\n");
+
+    const drifted = await inspectIcons({
+      cwd: root,
+      customCollections: { brand: './assets/svg' },
+    });
+
+    assert.equal(drifted.outOfSync, true);
+    assert.equal(drifted.totals.icons, 5);
+    assert.equal(drifted.totals.synced, 2); // mdi:home, lucide:star
+    assert.equal(drifted.totals.missing, 1); // mdi:alert
+    assert.equal(drifted.totals.outOfDate, 2); // brand:logo, mdi:check
+    assert.equal(drifted.totals.unused, 1); // src/icons/mdi/bell.tsx
+    assert.equal(drifted.totals.unusedBytes, Buffer.byteLength(unusedContent, 'utf8'));
+    assert.equal(drifted.totals.outOfSync, 4);
+    assert.deepEqual(drifted.unused, [
+      { file: 'src/icons/mdi/bell.tsx', bytes: Buffer.byteLength(unusedContent, 'utf8') },
+    ]);
+
+    const byIdDrifted = new Map(drifted.icons.map(icon => [icon.id, icon]));
+    assert.equal(byIdDrifted.get('brand:logo')?.status, 'out-of-date');
+    assert.equal(byIdDrifted.get('mdi:check')?.status, 'out-of-date');
+    assert.equal(byIdDrifted.get('mdi:alert')?.status, 'missing');
+    assert.equal(byIdDrifted.get('mdi:alert')?.bytes, 0);
+    assert.equal(byIdDrifted.get('mdi:home')?.status, 'synced');
+    assert.equal(byIdDrifted.get('lucide:star')?.status, 'synced');
+
+    // Formatting helpers
+    assert.equal(formatBytes(512), '512 B');
+    assert.equal(formatBytes(2048), '2.0 KB');
+    assert.equal(formatBytes(1024 * 1024 * 1.5), '1.50 MB');
+
+    const listOutput = formatInspectList(drifted);
+    assert.ok(listOutput.includes('brand (custom'));
+    assert.ok(listOutput.includes('mdi (local'));
+    assert.ok(listOutput.includes('lucide (remote'));
+    assert.ok(listOutput.includes('out-of-date'));
+    assert.ok(listOutput.includes('missing'));
+    assert.ok(listOutput.includes('Unused generated files (1'));
+    assert.ok(listOutput.includes('src/icons/mdi/bell.tsx'));
+    assert.equal(listOutput.includes('src/components/Nav.tsx'), false);
+
+    const listWithFiles = formatInspectList(drifted, { showFiles: true });
+    assert.ok(listWithFiles.includes('src/App.tsx'));
+    assert.ok(listWithFiles.includes('src/components/Nav.tsx'));
+
+    const statsOutput = formatInspectStats(drifted);
+    assert.ok(statsOutput.includes('iconify-gen stats'));
+    assert.ok(statsOutput.includes('By icon set:'));
+    assert.ok(statsOutput.includes('Largest icons:'));
+    assert.ok(statsOutput.includes('4 out of sync'));
+    assert.ok(statsOutput.includes('src/icons/mdi/bell.tsx'));
+  });
+
+  it('caps largest icons at 5 and handles empty projects cleanly', async () => {
+    const root = createTempProject();
+
+    const empty = await inspectIcons({ cwd: root });
+    assert.equal(empty.outOfSync, false);
+    assert.equal(empty.totals.icons, 0);
+    assert.equal(empty.totals.sets, 0);
+    assert.equal(empty.totals.bytes, 0);
+    assert.equal(formatInspectList(empty), 'No icon imports found.');
+    assert.equal(formatInspectStats(empty), 'No icon imports found.');
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import I1 from '~icons/mdi/home';
+        import I2 from '~icons/mdi/check';
+        import I3 from '~icons/mdi/bell';
+        import I4 from '~icons/mdi/account';
+        import I5 from '~icons/mdi/cog';
+        import I6 from '~icons/mdi/star';
+        import I7 from '~icons/mdi/heart';
+      `,
+    );
+
+    await generateIcons({ cwd: root });
+    const inspected = await inspectIcons({ cwd: root });
+    assert.equal(inspected.totals.icons, 7);
+    assert.equal(inspected.largest.length, 5);
+
+    for (let i = 1; i < inspected.largest.length; i += 1) {
+      assert.ok(inspected.largest[i - 1]!.bytes >= inspected.largest[i]!.bytes);
+    }
+  });
+
+  it('CLI supports list, list --files, list --stats, --stats, list --json, and --check', async () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.ok(help.includes('iconify-gen list'));
+    assert.ok(help.includes('--stats'));
+    assert.ok(help.includes('--files'));
+    assert.ok(help.includes('--json'));
+
+    const root = createTempProject();
+    mkdirSync(join(root, 'src', 'pages'), { recursive: true });
+    mkdirSync(join(root, 'svg'), { recursive: true });
+
+    writeFileSync(join(root, 'svg', 'mark.svg'), '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Mark from '~icons/brand/mark';
+      `,
+    );
+    writeFileSync(join(root, 'src', 'pages', 'About.tsx'), "import Home from '~icons/mdi/home';\n");
+
+    // Before generating: list --check exits 1
+    const checkBefore = spawnSync(
+      process.execPath,
+      [cliPath, 'list', '--check', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(checkBefore.status, 1);
+    assert.ok(checkBefore.stdout.includes('missing'));
+
+    // Generate via default CLI command (backwards-compatible)
+    const genOut = execFileSync(process.execPath, [cliPath, '--custom', 'brand=./svg'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.ok(genOut.includes('2 written'));
+
+    // iconify-gen list
+    const listOut = execFileSync(process.execPath, [cliPath, 'list', '--custom', 'brand=./svg'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.ok(listOut.includes('brand (custom'));
+    assert.ok(listOut.includes('mdi (local'));
+    assert.ok(listOut.includes('2 files'));
+    assert.ok(listOut.includes('all synced'));
+    assert.equal(listOut.includes('src/pages/About.tsx'), false);
+
+    // iconify-gen list --files
+    const listFilesOut = execFileSync(
+      process.execPath,
+      [cliPath, 'list', '--files', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.ok(listFilesOut.includes('src/App.tsx'));
+    assert.ok(listFilesOut.includes('src/pages/About.tsx'));
+
+    // iconify-gen list --stats AND iconify-gen --stats
+    const listStatsOut = execFileSync(
+      process.execPath,
+      [cliPath, 'list', '--stats', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    const rootStatsOut = execFileSync(process.execPath, [cliPath, '--stats', '--custom', 'brand=./svg'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.equal(listStatsOut, rootStatsOut);
+    assert.ok(listStatsOut.includes('iconify-gen stats'));
+    assert.ok(listStatsOut.includes('By icon set:'));
+    assert.ok(listStatsOut.includes('Largest icons:'));
+
+    // iconify-gen list --json AND iconify-gen --stats --json
+    const listJsonRaw = execFileSync(
+      process.execPath,
+      [cliPath, 'list', '--json', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    const parsedJson = JSON.parse(listJsonRaw) as InspectIconsResult;
+    assert.equal(parsedJson.outOfSync, false);
+    assert.equal(parsedJson.totals.icons, 2);
+    assert.equal(parsedJson.totals.sets, 2);
+    assert.deepEqual(
+      parsedJson.icons.map(i => ({ id: i.id, source: i.source, status: i.status, importedBy: i.importedBy })),
+      [
+        { id: 'brand:mark', source: 'custom', status: 'synced', importedBy: ['src/App.tsx'] },
+        { id: 'mdi:home', source: 'local', status: 'synced', importedBy: ['src/App.tsx', 'src/pages/About.tsx'] },
+      ],
+    );
+
+    const statsJsonRaw = execFileSync(
+      process.execPath,
+      [cliPath, '--stats', '--json', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.deepEqual(JSON.parse(statsJsonRaw), parsedJson);
+
+    // list --check exits 0 once synced
+    const checkAfter = spawnSync(
+      process.execPath,
+      [cliPath, 'list', '--check', '--custom', 'brand=./svg'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(checkAfter.status, 0);
+
+    // Invalid invocations fail cleanly
+    const unknownCmd = spawnSync(process.execPath, [cliPath, 'bogus'], { cwd: root, encoding: 'utf8' });
+    assert.equal(unknownCmd.status, 1);
+    assert.ok(unknownCmd.stderr.includes('Unknown command "bogus"'));
+
+    const filesWithoutList = spawnSync(process.execPath, [cliPath, '--files'], { cwd: root, encoding: 'utf8' });
+    assert.equal(filesWithoutList.status, 1);
+    assert.ok(filesWithoutList.stderr.includes('--files'));
+
+    const listWithWatch = spawnSync(process.execPath, [cliPath, 'list', '--watch'], { cwd: root, encoding: 'utf8' });
+    assert.equal(listWithWatch.status, 1);
+    assert.ok(listWithWatch.stderr.includes('--watch'));
   });
 });
 

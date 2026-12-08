@@ -49,6 +49,60 @@ export type GenerateIconsResult = {
   dtsWritten?: boolean;
 };
 
+export type IconSourceType = 'local' | 'custom' | 'remote';
+
+export type IconDiskStatus = 'synced' | 'missing' | 'out-of-date';
+
+export type InspectedIcon = {
+  set: string;
+  name: string;
+  id: string;
+  source: IconSourceType;
+  status: IconDiskStatus;
+  file: string;
+  bytes: number;
+  importedBy: string[];
+};
+
+export type IconSetStats = {
+  set: string;
+  source: IconSourceType;
+  count: number;
+  bytes: number;
+  synced: number;
+  missing: number;
+  outOfDate: number;
+};
+
+export type UnusedIconFile = {
+  file: string;
+  bytes: number;
+};
+
+export type InspectIconsTotals = {
+  icons: number;
+  sets: number;
+  bytes: number;
+  synced: number;
+  missing: number;
+  outOfDate: number;
+  unused: number;
+  unusedBytes: number;
+  outOfSync: number;
+};
+
+export type InspectIconsResult = {
+  outDir: string;
+  prefix: string;
+  format: IconFormat;
+  icons: InspectedIcon[];
+  sets: IconSetStats[];
+  unused: UnusedIconFile[];
+  largest: InspectedIcon[];
+  totals: InspectIconsTotals;
+  outOfSync: boolean;
+};
+
 export type WatchIconsOptions = IconifyGenOptions & {
   debounceMs?: number;
   onSync?: (result: GenerateIconsResult) => void;
