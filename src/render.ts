@@ -146,30 +146,31 @@ export function renderBarrelFile({
   const fromDir = dirname(barrelPath);
   const usedNames = new Set(BARREL_RESERVED_EXPORTS);
 
-  const entries = [...refs]
-    .sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name))
-    .map(ref => {
-      const base = toComponentName(`${ref.set}-${ref.name}`);
-      let identifier = base;
+  const sorted = [...refs].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  const imports: string[] = [];
+  const names: string[] = [];
+  const mapLines: string[] = [];
 
-      for (let suffix = 2; usedNames.has(identifier); suffix += 1) {
-        identifier = `${base}_${suffix}`;
-      }
+  for (const ref of sorted) {
+    const base = toComponentName(`${ref.set}-${ref.name}`);
+    let identifier = base;
 
-      usedNames.add(identifier);
+    for (let suffix = 2; usedNames.has(identifier); suffix += 1) {
+      identifier = `${base}_${suffix}`;
+    }
 
-      const rel = relative(fromDir, join(outDir, ref.set, ref.name)).replace(/\\/g, '/');
-      const importPath = /^\.\.?\//.test(rel) ? rel : `./${rel}`;
+    usedNames.add(identifier);
 
-      return { identifier, importPath, key: `${ref.set}:${ref.name}` };
-    });
+    const rel = relative(fromDir, join(outDir, ref.set, ref.name)).replace(/\\/g, '/');
+    const importPath = /^\.\.?\//.test(rel) ? rel : `./${rel}`;
 
-  const importsBlock =
-    entries.length > 0
-      ? `${entries.map(e => `import ${e.identifier} from '${e.importPath}';`).join('\n')}\n\nexport { ${entries.map(e => e.identifier).join(', ')} };\n\n`
-      : '';
-  const mapBody =
-    entries.length > 0 ? `{\n${entries.map(e => `  '${e.key}': ${e.identifier},`).join('\n')}\n}` : '{}';
+    imports.push(`import ${identifier} from '${importPath}';`);
+    names.push(identifier);
+    mapLines.push(`  '${ref.set}:${ref.name}': ${identifier},`);
+  }
+
+  const importsBlock = imports.length > 0 ? `${imports.join('\n')}\n\nexport { ${names.join(', ')} };\n\n` : '';
+  const mapBody = mapLines.length > 0 ? `{\n${mapLines.join('\n')}\n}` : '{}';
   const tail = isTs
     ? ` as const;\n\nexport type IconName = keyof typeof icons;\n\nexport function getIcon<K extends IconName>(name: K): (typeof icons)[K] {\n  return icons[name];\n}\n`
     : `;\n\nexport function getIcon(name) {\n  return icons[name];\n}\n`;

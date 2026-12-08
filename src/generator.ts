@@ -78,10 +78,12 @@ export function parseIconRef(input: string): IconRef {
   return { set: match[1]!.toLowerCase(), name: match[2]!.toLowerCase() };
 }
 
-function dedupeSortedRefs(refs: Iterable<IconRef>): IconRef[] {
+function dedupeSortedRefs(lists: ReadonlyArray<Iterable<IconRef>>): IconRef[] {
   const map = new Map<string, IconRef>();
 
-  for (const ref of refs) map.set(iconKey(ref), ref);
+  for (const list of lists) {
+    for (const ref of list) map.set(iconKey(ref), ref);
+  }
 
   return [...map.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
 }
@@ -219,11 +221,24 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
   const fetch = merged.fetch ?? false;
   const ignore = new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]);
   const header = merged.header ?? DEFAULT_HEADER;
-  if (merged.include !== undefined && !Array.isArray(merged.include)) {
-    throw new Error('Invalid "include" option: expected an array of strings (e.g. ["mdi:home", "solar/star-linear"]).');
-  }
+  let include: IconRef[] = [];
 
-  const include = merged.include ? dedupeSortedRefs(merged.include.map(parseIconRef)) : [];
+  if (merged.include !== undefined) {
+    if (!Array.isArray(merged.include)) {
+      throw new Error(
+        'Invalid "include" option: expected an array of strings (e.g. ["mdi:home", "solar/star-linear"]).',
+      );
+    }
+
+    const parsed = new Map<string, IconRef>();
+
+    for (const entry of merged.include) {
+      const ref = parseIconRef(entry);
+      parsed.set(iconKey(ref), ref);
+    }
+
+    include = [...parsed.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  }
 
   let barrel: string | null = null;
 
@@ -848,7 +863,7 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
     excludeFiles: resolved.barrel ? new Set([resolved.barrel]) : undefined,
   });
 
-  const refs = resolved.include.length > 0 ? dedupeSortedRefs([...scannedRefs, ...resolved.include]) : scannedRefs;
+  const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
   const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
   const unusedFiles = await listUnusedGeneratedIconFiles({
     dir: resolved.outDir,
@@ -932,7 +947,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       excludeFiles: resolved.barrel ? new Set([resolved.barrel]) : undefined,
     });
 
-    const refs = resolved.include.length > 0 ? dedupeSortedRefs([...scannedRefs, ...resolved.include]) : scannedRefs;
+    const refs = resolved.include.length > 0 ? dedupeSortedRefs([scannedRefs, resolved.include]) : scannedRefs;
     const { written, unchanged, fetched, keepPaths } = await generateTargetRefs({ refs, resolved });
     const unusedFiles = await listUnusedGeneratedIconFiles({
       dir: resolved.outDir,
