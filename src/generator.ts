@@ -162,12 +162,9 @@ async function readTextIfExists(filePath: string): Promise<string | null> {
   }
 }
 
-function toRelativePosix(cwd: string, targetPath: string): string {
+function toRelativePosix({ cwd, targetPath }: { cwd: string; targetPath: string }): string {
   const rel = relative(cwd, targetPath);
-
-  if (!rel) return '.';
-
-  return rel.split(sep).join('/');
+  return rel ? rel.split(sep).join('/') : '.';
 }
 
 async function mapWithConcurrency<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -480,7 +477,7 @@ export async function resolveOptionsAsync(options: IconifyGenOptions = {}): Prom
   return mergeResolvedOptions({ cwd, fileConfig: await loadConfigAsync(cwd), options });
 }
 
-function resolveLocalCollectionPath(set: string, resolvers: NodeRequire[]): string | null {
+function resolveLocalCollectionPath({ set, resolvers }: { set: string; resolvers: NodeRequire[] }): string | null {
   const specifier = `@iconify-json/${set}/icons.json`;
 
   for (const resolver of resolvers) {
@@ -525,7 +522,7 @@ async function loadLocalCollectionsParallel({
   const toLoad: Array<{ set: string; path: string }> = [];
 
   for (const set of sets) {
-    const resolvedPath = resolveLocalCollectionPath(set, resolvers);
+    const resolvedPath = resolveLocalCollectionPath({ set, resolvers });
 
     if (!resolvedPath) {
       results.set(set, null);
@@ -823,7 +820,7 @@ async function listUnusedGeneratedIconFiles(options: {
   return files.map(item => item.path);
 }
 
-async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> {
+async function removeEmptyDirsAsync({ dir, stopAt }: { dir: string; stopAt: string }): Promise<void> {
   const absDir = resolve(dir);
   const absStop = resolve(stopAt);
 
@@ -851,7 +848,7 @@ async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> 
     throw error;
   }
 
-  await removeEmptyDirsAsync(dirname(absDir), absStop);
+  await removeEmptyDirsAsync({ dir: dirname(absDir), stopAt: absStop });
 }
 
 async function renderIconFromData({
@@ -1088,7 +1085,7 @@ async function pruneFilePaths({
   });
 
   for (const dir of dirsToCheck) {
-    await removeEmptyDirsAsync(dir, resolved.outDir);
+    await removeEmptyDirsAsync({ dir, stopAt: resolved.outDir });
   }
 
   return filePaths.length;
@@ -1173,7 +1170,9 @@ async function syncBarrelFile({
       await unlink(barrelPath).catch(error => {
         if (!isEnoent(error)) throw error;
       });
-      if (isInsideDir(barrelPath, resolved.outDir)) await removeEmptyDirsAsync(dirname(barrelPath), resolved.outDir);
+      if (isInsideDir({ filePath: barrelPath, dirPath: resolved.outDir })) {
+        await removeEmptyDirsAsync({ dir: dirname(barrelPath), stopAt: resolved.outDir });
+      }
     }
 
     return 'removed';
@@ -1211,7 +1210,7 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
   const iconImporters = new Map<string, string[]>();
 
   for (const [filePath, foundRefs] of fileRefs) {
-    const relFile = toRelativePosix(resolved.cwd, filePath);
+    const relFile = toRelativePosix({ cwd: resolved.cwd, targetPath: filePath });
 
     for (const ref of foundRefs) {
       const key = iconKey(ref);
@@ -1259,7 +1258,7 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
 
   await mapWithConcurrency(indexedRefs, IO_CONCURRENCY, async ({ ref, index }) => {
     const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
-    const relFile = toRelativePosix(resolved.cwd, filePath);
+    const relFile = toRelativePosix({ cwd: resolved.cwd, targetPath: filePath });
     const customCollection = resolved.customCollections[ref.set];
     const localCollection = customCollection ? null : (localCollections.get(ref.set) ?? null);
     const source: IconSourceType = customCollection ? 'custom' : localCollection ? 'local' : 'remote';
@@ -1316,14 +1315,18 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
     };
   });
 
-  const unused: UnusedIconFile[] = unusedRaw
-    .map(item => ({
-      file: toRelativePosix(resolved.cwd, item.path),
-      bytes: item.bytes,
-    }))
-    .sort((a, b) => a.file.localeCompare(b.file));
+  const unused: UnusedIconFile[] = [];
+  let unusedBytes = 0;
+
+  for (const item of unusedRaw) {
+    unusedBytes += item.bytes;
+    unused.push({ file: toRelativePosix({ cwd: resolved.cwd, targetPath: item.path }), bytes: item.bytes });
+  }
+
+  unused.sort((a, b) => a.file.localeCompare(b.file));
 
   const setStatsMap = new Map<string, IconSetStats>();
+  const nonEmptyIcons: InspectedIcon[] = [];
   let totalBytes = 0;
   let totalSynced = 0;
   let totalMissing = 0;
@@ -1331,6 +1334,7 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
 
   for (const icon of icons) {
     totalBytes += icon.bytes;
+    if (icon.bytes > 0) nonEmptyIcons.push(icon);
 
     if (icon.status === 'synced') totalSynced += 1;
     else if (icon.status === 'missing') totalMissing += 1;
@@ -1360,16 +1364,13 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
   }
 
   const sets = [...setStatsMap.values()].sort((a, b) => a.set.localeCompare(b.set));
-  const largest = icons
-    .filter(icon => icon.bytes > 0)
-    .sort((a, b) => b.bytes - a.bytes || a.set.localeCompare(b.set) || a.name.localeCompare(b.name))
-    .slice(0, LARGEST_ICONS_LIMIT);
+  nonEmptyIcons.sort((a, b) => b.bytes - a.bytes || a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  const largest = nonEmptyIcons.slice(0, LARGEST_ICONS_LIMIT);
 
-  const unusedBytes = unused.reduce((sum, item) => sum + item.bytes, 0);
   const outOfSyncCount = totalMissing + totalOutOfDate + unused.length;
 
   return {
-    outDir: toRelativePosix(resolved.cwd, resolved.outDir),
+    outDir: toRelativePosix({ cwd: resolved.cwd, targetPath: resolved.outDir }),
     prefix: resolved.prefix,
     format: resolved.format,
     icons,
@@ -1430,11 +1431,19 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
   };
 }
 
-function isInsideDir(filePath: string, dirPath: string): boolean {
+function isInsideDir({ filePath, dirPath }: { filePath: string; dirPath: string }): boolean {
   return filePath === dirPath || filePath.startsWith(`${dirPath}${sep}`);
 }
 
-function hasIgnoredSegment(filePath: string, baseDir: string, ignore: Set<string>): boolean {
+function hasIgnoredSegment({
+  filePath,
+  baseDir,
+  ignore,
+}: {
+  filePath: string;
+  baseDir: string;
+  ignore: Set<string>;
+}): boolean {
   const rel = relative(baseDir, filePath);
 
   if (!rel || rel.startsWith('..')) return false;
@@ -1578,7 +1587,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
         return fullSync();
       }
 
-      if (isInsideDir(absPath, resolved.outDir) || absPath === resolved.barrel || absPath === resolved.dts) continue;
+      if (isInsideDir({ filePath: absPath, dirPath: resolved.outDir }) || absPath === resolved.barrel || absPath === resolved.dts) continue;
 
       // If a directory containing tracked icon-importing files was deleted or renamed, run a full sync.
       const dirPrefix = `${absPath}${sep}`;
@@ -1592,7 +1601,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       let matchedCustom = false;
 
       for (const [set, customCollection] of Object.entries(resolved.customCollections)) {
-        if (!isInsideDir(absPath, customCollection.dir)) continue;
+        if (!isInsideDir({ filePath: absPath, dirPath: customCollection.dir })) continue;
 
         if (extname(absPath).toLowerCase() === '.svg') {
           customSvgChanged = true;
@@ -1612,11 +1621,11 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
       if (!hasSourceExtension(absPath)) continue;
 
-      const matchingSrcDir = resolved.srcDirs.find(srcDir => isInsideDir(absPath, srcDir));
+      const matchingSrcDir = resolved.srcDirs.find(srcDir => isInsideDir({ filePath: absPath, dirPath: srcDir }));
 
       if (!matchingSrcDir) continue;
 
-      if (hasIgnoredSegment(absPath, matchingSrcDir, resolved.ignore)) continue;
+      if (hasIgnoredSegment({ filePath: absPath, baseDir: matchingSrcDir, ignore: resolved.ignore })) continue;
 
       sourceFilesToScan.add(absPath);
     }
@@ -1796,7 +1805,9 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
     const absChanged = resolve(changedPath);
     if (
       !isConfigFilePath({ filePath: absChanged, cwd: current.cwd }) &&
-      (isInsideDir(absChanged, current.outDir) || absChanged === current.barrel || absChanged === current.dts)
+      (isInsideDir({ filePath: absChanged, dirPath: current.outDir }) ||
+        absChanged === current.barrel ||
+        absChanged === current.dts)
     ) {
       return;
     }

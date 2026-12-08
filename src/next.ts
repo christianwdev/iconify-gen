@@ -21,16 +21,8 @@ type GlobalWithWatcher = typeof globalThis & {
   [WATCHER_KEY]?: WatchIconsHandle;
 };
 
-function shouldSkipNextSync(phase: string): boolean {
-  if (phase === NEXT_PROD_SERVER_PHASE) return true;
-
-  if (process.argv.includes('typegen')) return true;
-
-  return false;
-}
-
-async function startNextSync(phase: string, options: NextIconifyGenOptions): Promise<void> {
-  if (shouldSkipNextSync(phase)) return;
+async function startNextSync({ phase, options }: { phase: string; options: NextIconifyGenOptions }): Promise<void> {
+  if (phase === NEXT_PROD_SERVER_PHASE || process.argv.includes('typegen')) return;
 
   const { watchInDev = true, log = true, ...genOptions } = options;
   const isDev = phase === NEXT_DEV_PHASE;
@@ -66,7 +58,7 @@ export function withIconifyGen<T extends NextConfigObject = NextConfigObject>(
   options: NextIconifyGenOptions = {},
 ): NextConfigFn<T> {
   return async (phase, defaultConfig) => {
-    await startNextSync(phase, options);
+    await startNextSync({ phase, options });
 
     if (typeof nextConfig === 'function') {
       return (nextConfig as NextConfigFn<T>)(phase, defaultConfig);

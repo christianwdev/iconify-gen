@@ -171,7 +171,15 @@ function rewriteUrlRefsToTemplate(
   return { template: `\`${out}\``, changed: true };
 }
 
-function convertStyleAttribute(rawStyle: string, definedIds: Set<string>, idVar: string): string {
+function convertStyleAttribute({
+  rawStyle,
+  definedIds,
+  idVar,
+}: {
+  rawStyle: string;
+  definedIds: Set<string>;
+  idVar: string;
+}): string {
   const entries: string[] = [];
 
   for (const declaration of rawStyle.split(';')) {
@@ -223,7 +231,7 @@ function convertAttributesToJsx({
 
       if (attrName === 'style') {
         if (!nativeAttrs) {
-          return convertStyleAttribute(value, definedIds, idVar);
+          return convertStyleAttribute({ rawStyle: value, definedIds, idVar });
         }
 
         if (definedIds.size > 0 && value.includes('url(')) {
@@ -303,7 +311,7 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
               : framework === 'svelte'
                 ? `{@html ${
                     rewritten.changed
-                      ? `\`<style${escapeTemplateLiteral(rawAttrs ?? '')}>${scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar)}</style>\``
+                      ? `\`<style${escapeTemplateLiteral(rawAttrs ?? '')}>${scopeUrlRefsForRawTemplate({ value: cssContent, definedIds, idVar })}</style>\``
                       : JSON.stringify(`<style${rawAttrs ?? ''}>${cssContent}</style>`)
                   }}`
                 : `<style${convertedAttrs}>{${contentExpr}}</style>`;
@@ -343,7 +351,15 @@ export function svgBodyToJsx(body: string, options?: SvgToJsxOptions): string {
   return convertSvgBodyToJsx(body, options).jsx;
 }
 
-function scopeUrlRefsForRawTemplate(value: string, definedIds: Set<string>, idVar: string): string {
+function scopeUrlRefsForRawTemplate({
+  value,
+  definedIds,
+  idVar,
+}: {
+  value: string;
+  definedIds: Set<string>;
+  idVar: string;
+}): string {
   URL_REF_REGEX.lastIndex = 0;
 
   let lastIndex = 0;
@@ -383,7 +399,7 @@ export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; 
     STYLE_TAG_REGEX,
     (_full, rawAttrs: string | undefined, cssContent: string) => {
       const attrsPart = rawAttrs ? escapeTemplateLiteral(rawAttrs) : '';
-      const scopedCss = scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar);
+      const scopedCss = scopeUrlRefsForRawTemplate({ value: cssContent, definedIds, idVar });
       const placeholder = `__ICONIFY_GEN_RAW_STYLE_${stylePlaceholders.length}__`;
       stylePlaceholders.push(`<style${attrsPart}>${scopedCss}</style>`);
 
@@ -425,7 +441,7 @@ export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; 
         } else if ((attrName === 'href' || attrName === 'xlink:href') && value.startsWith('#') && definedIds.has(value.slice(1))) {
           attrsOut += ` ${escapeTemplateLiteral(attrName)}=${quote}#\${${idVar}}-${escapeTemplateLiteral(value.slice(1))}${quote}`;
         } else if (value.includes('url(')) {
-          attrsOut += ` ${escapeTemplateLiteral(attrName)}=${quote}${scopeUrlRefsForRawTemplate(value, definedIds, idVar)}${quote}`;
+          attrsOut += ` ${escapeTemplateLiteral(attrName)}=${quote}${scopeUrlRefsForRawTemplate({ value, definedIds, idVar })}${quote}`;
         } else {
           attrsOut += escapeTemplateLiteral(attrMatch[0]);
         }
