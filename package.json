@@ -1,0 +1,70 @@
+{
+  "name": "iconify-gen",
+  "version": "0.1.0",
+  "description": "Zero-plugin static Iconify component generator for React, Next.js (Turbopack), Vite, and Bun",
+  "license": "MIT",
+  "author": "christianwdev",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/christianwdev/iconify-gen.git"
+  },
+  "bugs": {
+    "url": "https://github.com/christianwdev/iconify-gen/issues"
+  },
+  "homepage": "https://github.com/christianwdev/iconify-gen#readme",
+  "keywords": [
+    "iconify",
+    "icons",
+    "svg",
+    "react",
+    "nextjs",
+    "turbopack",
+    "vite",
+    "bun",
+    "static",
+    "codegen"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "iconify-gen": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "import": "./dist/next.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run typecheck && bun run build && bun run test",
+    "prepublishOnly": "bun run check"
+  },
+  "dependencies": {
+    "@iconify/utils": "^3.0.2"
+  },
+  "devDependencies": {
+    "@iconify-json/mdi": "^1.2.3",
+    "@iconify/types": "^2.0.0",
+    "@types/node": "^22.15.3",
+    "typescript": "^5.8.3"
+  }
+}
