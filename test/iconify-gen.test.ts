@@ -7,10 +7,12 @@ import { afterEach, describe, it } from 'node:test';
 import ts from 'typescript';
 import {
   convertSvgBodyToJsx,
+  createIncrementalSyncer,
   formatSummary,
   generateIcons,
   renderIconFile,
   scanIconImports,
+  scanIconImportsAsync,
   svgBodyToJsx,
   toComponentName,
 } from '../src/index.js';
@@ -875,5 +877,132 @@ describe('framework integrations & CLI', () => {
 
     assert.ok(output.includes('1 written'));
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), true);
+  });
+});
+
+describe('async scanner & incremental syncer', () => {
+  it('scanIconImportsAsync matches scanIconImports identically', async () => {
+    const root = createTempProject();
+    mkdirSync(join(root, 'src', 'nested'), { recursive: true });
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        // import Ignored from '~icons/mdi/close';
+        import Home from '~icons/mdi/home';
+        const lazy = () => import('~icons/mdi/bell');
+      `,
+    );
+    writeFileSync(join(root, 'src', 'nested', 'Card.ts'), "export { default as Check } from '~icons/mdi/check.tsx';\n");
+    writeFileSync(join(root, 'src', 'plain.ts'), 'export const x = 42;\n');
+
+    const opts = {
+      srcDirs: [join(root, 'src')],
+      outDir: join(root, 'src', 'icons'),
+      prefix: '~icons',
+      ignore: new Set(['node_modules']),
+    };
+
+    const syncRefs = scanIconImports(opts);
+    const asyncRefs = await scanIconImportsAsync(opts);
+    assert.deepEqual(asyncRefs, syncRefs);
+  });
+
+  it('handles shared refcounts, single-file edits, deletions, folder deletions, custom SVGs, and error recovery', async () => {
+    const root = createTempProject();
+    const featureDir = join(root, 'src', 'feature');
+    const svgDir = join(root, 'assets');
+    mkdirSync(featureDir, { recursive: true });
+    mkdirSync(svgDir, { recursive: true });
+
+    const fileA = join(root, 'src', 'A.tsx');
+    const fileB = join(featureDir, 'B.tsx');
+    const cssFile = join(root, 'src', 'styles.css');
+    const logoSvg = join(svgDir, 'logo.svg');
+
+    writeFileSync(logoSvg, '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4"/></svg>');
+    writeFileSync(
+      fileA,
+      `
+        import Home from '~icons/mdi/home';
+        import Logo from '~icons/brand/logo';
+      `,
+    );
+    writeFileSync(
+      fileB,
+      `
+        import Home from '~icons/mdi/home';
+        import Bell from '~icons/mdi/bell';
+      `,
+    );
+    writeFileSync(cssFile, '.btn { color: red; }\n');
+
+    const syncer = createIncrementalSyncer({ cwd: root, customCollections: { brand: './assets' } });
+
+    const init = await syncer.fullSync();
+    assert.equal(init.written, 3);
+    assert.equal(init.total, 3);
+
+    // Non-source file edit is a fast no-op
+    const cssRes = await syncer.syncPaths([cssFile]);
+    assert.equal(cssRes.written, 0);
+    assert.equal(cssRes.pruned, 0);
+    assert.equal(cssRes.total, 3);
+
+    // Unrelated edit inside a tracked source file is a fast no-op
+    writeFileSync(
+      fileA,
+      `
+        import Home from '~icons/mdi/home';
+        import Logo from '~icons/brand/logo';
+        export const label = 'updated';
+      `,
+    );
+    const noopRes = await syncer.syncPaths([fileA]);
+    assert.equal(noopRes.written, 0);
+    assert.equal(noopRes.pruned, 0);
+    assert.equal(noopRes.total, 3);
+
+    // Removing shared icon (mdi/home) from A does NOT prune it because B still references it
+    writeFileSync(
+      fileA,
+      `
+        import Logo from '~icons/brand/logo';
+        import Check from '~icons/mdi/check';
+      `,
+    );
+    const addRes = await syncer.syncPaths([fileA]);
+    assert.equal(addRes.written, 1);
+    assert.equal(addRes.pruned, 0);
+    assert.equal(addRes.total, 4);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+
+    // Editing a referenced custom SVG regenerates only that custom icon
+    writeFileSync(logoSvg, '<svg viewBox="0 0 16 16"><rect width="16" height="16"/></svg>');
+    const svgRes = await syncer.syncPaths([logoSvg]);
+    assert.equal(svgRes.written, 1);
+    assert.equal(svgRes.pruned, 0);
+    assert.ok(readFileSync(join(root, 'src', 'icons', 'brand', 'logo.tsx'), 'utf8').includes('<rect'));
+
+    // Deleting an entire directory containing tracked fileB reconciles and prunes both mdi/home and mdi/bell
+    rmSync(featureDir, { recursive: true, force: true });
+    const dirDelRes = await syncer.syncPaths([featureDir]);
+    assert.equal(dirDelRes.pruned, 2);
+    assert.equal(dirDelRes.total, 2);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+
+    // Error recovery: invalid icon throws, then fixing fileA recovers cleanly on next sync
+    writeFileSync(fileA, "import Bad from '~icons/mdi/not-a-real-icon-999';\n");
+    await assert.rejects(() => syncer.syncPaths([fileA]), /Unknown icon "mdi:not-a-real-icon-999"/);
+
+    writeFileSync(fileA, "import Check from '~icons/mdi/check';\n");
+    const recovered = await syncer.syncPaths([fileA]);
+    assert.equal(recovered.pruned, 1); // brand/logo pruned
+    assert.equal(recovered.total, 1);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
   });
 });

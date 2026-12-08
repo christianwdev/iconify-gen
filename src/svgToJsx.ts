@@ -57,11 +57,13 @@ function convertSvgAttributeName(name: string): string {
 }
 
 export function extractSvgIds(body: string): string[] {
-  const withoutComments = body.replace(/<!--[\s\S]*?-->/g, '');
-  const withoutStyleContent = withoutComments.replace(
-    STYLE_TAG_REGEX,
-    (_full, attrs: string | undefined) => `<style${attrs ?? ''}></style>`,
-  );
+  if (!body.includes('id')) return [];
+
+  const withoutComments = body.includes('<!--') ? body.replace(/<!--[\s\S]*?-->/g, '') : body;
+  const withoutStyleContent =
+    withoutComments.includes('<style') || withoutComments.includes('<STYLE')
+      ? withoutComments.replace(STYLE_TAG_REGEX, (_full, attrs: string | undefined) => `<style${attrs ?? ''}></style>`)
+      : withoutComments;
   const ids = new Set<string>();
 
   TAG_REGEX.lastIndex = 0;
@@ -194,31 +196,34 @@ function convertAttributesToJsx(rawAttrs: string, definedIds: Set<string>, idVar
 export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {}): SvgToJsxResult {
   const scopeIds = options.scopeIds ?? true;
   const idVar = options.idVar ?? 'id';
-  const withoutComments = body.replace(/<!--[\s\S]*?-->/g, '');
+  const withoutComments = body.includes('<!--') ? body.replace(/<!--[\s\S]*?-->/g, '') : body;
   const ids = scopeIds ? extractSvgIds(withoutComments) : [];
   const definedIds = new Set(ids);
 
+  const hasStyleTag = withoutComments.includes('<style') || withoutComments.includes('<STYLE');
   const stylePlaceholders: string[] = [];
-  const withStylePlaceholders = withoutComments.replace(
-    STYLE_TAG_REGEX,
-    (_full, rawAttrs: string | undefined, cssContent: string) => {
-      const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar) : '';
-      let contentExpr = JSON.stringify(cssContent);
+  const withStylePlaceholders = hasStyleTag
+    ? withoutComments.replace(
+        STYLE_TAG_REGEX,
+        (_full, rawAttrs: string | undefined, cssContent: string) => {
+          const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar) : '';
+          let contentExpr = JSON.stringify(cssContent);
 
-      if (definedIds.size > 0 && cssContent.includes('url(')) {
-        const rewritten = rewriteUrlRefsToTemplate(cssContent, definedIds, idVar);
+          if (definedIds.size > 0 && cssContent.includes('url(')) {
+            const rewritten = rewriteUrlRefsToTemplate(cssContent, definedIds, idVar);
 
-        if (rewritten.changed) {
-          contentExpr = rewritten.template;
-        }
-      }
+            if (rewritten.changed) {
+              contentExpr = rewritten.template;
+            }
+          }
 
-      const placeholder = `__ICONIFY_GEN_STYLE_${stylePlaceholders.length}__`;
-      stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
+          const placeholder = `__ICONIFY_GEN_STYLE_${stylePlaceholders.length}__`;
+          stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
 
-      return placeholder;
-    },
-  );
+          return placeholder;
+        },
+      )
+    : withoutComments;
 
   const convertedTags = withStylePlaceholders.replace(
     TAG_REGEX,
