@@ -19,17 +19,22 @@ export {
 export {
   convertSvgBodyToJsx,
   extractSvgIds,
+  normalizeSvgCurrentColor,
   scopeRawSvgIds,
   svgBodyToJsx,
 } from './svgToJsx.js';
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconFormat,
   IconifyGenOptions,
   IconRef,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
   WatchIconsHandle,
   WatchIconsOptions,
 } from './types.js';

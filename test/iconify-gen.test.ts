@@ -10,6 +10,7 @@ import {
   createIncrementalSyncer,
   formatSummary,
   generateIcons,
+  normalizeSvgCurrentColor,
   renderIconFile,
   scanIconImports,
   scanIconImportsAsync,
@@ -1004,5 +1005,481 @@ describe('async scanner & incremental syncer', () => {
     assert.equal(recovered.total, 1);
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), false);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+  });
+});
+
+describe('defaultProps', () => {
+  it('emits default attributes before {...props} in both jsx and raw render modes without duplicating base attrs', () => {
+    const jsxOut = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: '<path fill="currentColor" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>',
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+      defaultProps: {
+        'aria-hidden': true,
+        focusable: false,
+        className: 'icon',
+        tabIndex: -1,
+      },
+    });
+
+    assert.ok(jsxOut.includes('aria-hidden={true} focusable={false} className="icon" tabIndex={-1} {...props}'));
+    assert.ok(jsxOut.indexOf('aria-hidden={true}') < jsxOut.indexOf('{...props}'));
+    assertValidTsx(jsxOut, 'home-default-props.tsx');
+
+    const rawOut = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: '<path fill="currentColor" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>',
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'raw',
+      header: '/* test */',
+      defaultProps: {
+        'aria-hidden': true,
+        focusable: false,
+        width: 24,
+      },
+    });
+
+    assert.ok(rawOut.includes('width={24}'));
+    assert.equal(rawOut.includes('width="1em"'), false);
+    assert.ok(rawOut.includes('aria-hidden={true}'));
+    assert.ok(rawOut.includes('focusable={false}'));
+    assert.ok(rawOut.indexOf('focusable={false}') < rawOut.indexOf('{...props}'));
+    assertValidTsx(rawOut, 'home-default-props-raw.tsx');
+  });
+
+  it('loads defaultProps from iconify-gen.config.json and package.json#iconifyGen and merges programmatic overrides', async () => {
+    // 1. iconify-gen.config.json
+    const root1 = createTempProject();
+    writeFileSync(join(root1, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+    writeFileSync(
+      join(root1, 'iconify-gen.config.json'),
+      JSON.stringify({
+        defaultProps: {
+          'aria-hidden': true,
+          focusable: false,
+          className: 'cfg-icon',
+        },
+      }),
+    );
+
+    await generateIcons({ cwd: root1, defaultProps: { className: 'override-icon' } });
+    const src1 = readFileSync(join(root1, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(src1.includes('aria-hidden={true} focusable={false} className="override-icon" {...props}'));
+    assertValidTsx(src1, 'home-config.tsx');
+
+    // 2. package.json#iconifyGen
+    const root2 = createTempProject();
+    writeFileSync(join(root2, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+    writeFileSync(
+      join(root2, 'package.json'),
+      JSON.stringify({
+        name: 'pkg-test',
+        iconifyGen: {
+          defaultProps: {
+            role: 'img',
+            'aria-hidden': true,
+          },
+        },
+      }),
+    );
+
+    await generateIcons({ cwd: root2 });
+    const src2 = readFileSync(join(root2, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(src2.includes('role="img" aria-hidden={true} {...props}'));
+    assertValidTsx(src2, 'home-pkg.tsx');
+  });
+
+  it('rejects invalid or disallowed defaultProps attribute names', () => {
+    assert.throws(
+      () =>
+        renderIconFile({
+          ref: { set: 'mdi', name: 'home' },
+          body: '<path d="M0 0"/>',
+          viewBox: '0 0 24 24',
+          format: 'tsx',
+          renderMode: 'jsx',
+          header: '/* test */',
+          defaultProps: { 'bad attr': 'x' },
+        }),
+      /Invalid defaultProps attribute name/,
+    );
+
+    assert.throws(
+      () =>
+        renderIconFile({
+          ref: { set: 'mdi', name: 'home' },
+          body: '<path d="M0 0"/>',
+          viewBox: '0 0 24 24',
+          format: 'tsx',
+          renderMode: 'jsx',
+          header: '/* test */',
+          defaultProps: { dangerouslySetInnerHTML: 'nope' },
+        }),
+      /Invalid defaultProps attribute name/,
+    );
+  });
+});
+
+describe('scale and sizeMode (aspect-ratio sizing)', () => {
+  it('preserves 1em x 1em by default, scales square dimensions, and computes aspect ratio in aspect mode', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'assets');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(
+      join(svgDir, 'wide-logo.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 32"><rect width="120" height="32" fill="currentColor"/></svg>',
+    );
+    writeFileSync(
+      join(svgDir, 'tall-mark.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 24"><rect width="12" height="24" fill="currentColor"/></svg>',
+    );
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import WideLogo from '~icons/brand/wide-logo';
+        import TallMark from '~icons/brand/tall-mark';
+        import Home from '~icons/mdi/home';
+      `,
+    );
+
+    // 1. Default behavior: backwards-compatible 1em x 1em
+    await generateIcons({ cwd: root, customCollections: { brand: './assets' } });
+    const wideDefault = readFileSync(join(root, 'src', 'icons', 'brand', 'wide-logo.tsx'), 'utf8');
+    assert.ok(wideDefault.includes('width="1em" height="1em" viewBox="0 0 120 32"'));
+    assertValidTsx(wideDefault, 'wide-default.tsx');
+
+    // 2. scale: 1.25 with default square sizeMode
+    await generateIcons({ cwd: root, customCollections: { brand: './assets' }, scale: 1.25 });
+    const wideScaledSquare = readFileSync(join(root, 'src', 'icons', 'brand', 'wide-logo.tsx'), 'utf8');
+    const homeScaledSquare = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(wideScaledSquare.includes('width="1.25em" height="1.25em" viewBox="0 0 120 32"'));
+    assert.ok(homeScaledSquare.includes('width="1.25em" height="1.25em" viewBox="0 0 24 24"'));
+    assertValidTsx(wideScaledSquare, 'wide-scaled-square.tsx');
+
+    // 3. sizeMode: 'aspect' (default scale = 1)
+    await generateIcons({ cwd: root, customCollections: { brand: './assets' }, sizeMode: 'aspect' });
+    const wideAspect = readFileSync(join(root, 'src', 'icons', 'brand', 'wide-logo.tsx'), 'utf8');
+    const tallAspect = readFileSync(join(root, 'src', 'icons', 'brand', 'tall-mark.tsx'), 'utf8');
+    const homeAspect = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(wideAspect.includes('width="3.75em" height="1em" viewBox="0 0 120 32"'));
+    assert.ok(tallAspect.includes('width="0.5em" height="1em" viewBox="0 0 12 24"'));
+    assert.ok(homeAspect.includes('width="1em" height="1em" viewBox="0 0 24 24"'));
+    assertValidTsx(wideAspect, 'wide-aspect.tsx');
+    assertValidTsx(tallAspect, 'tall-aspect.tsx');
+
+    // 4. sizeMode: 'aspect' + scale: 1.25 via config file
+    writeFileSync(
+      join(root, 'iconify-gen.config.json'),
+      JSON.stringify({
+        scale: 1.25,
+        sizeMode: 'aspect',
+        customCollections: { brand: './assets' },
+      }),
+    );
+    await generateIcons({ cwd: root });
+    const wideAspectScaled = readFileSync(join(root, 'src', 'icons', 'brand', 'wide-logo.tsx'), 'utf8');
+    const homeAspectScaled = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(wideAspectScaled.includes('width="4.69em" height="1.25em" viewBox="0 0 120 32"'));
+    assert.ok(homeAspectScaled.includes('width="1.25em" height="1.25em" viewBox="0 0 24 24"'));
+    assertValidTsx(wideAspectScaled, 'wide-aspect-scaled.tsx');
+  });
+
+  it('rejects invalid non-positive or non-finite scale values', async () => {
+    const root = createTempProject();
+    await assert.rejects(() => generateIcons({ cwd: root, scale: 0 }), /Invalid scale/);
+    await assert.rejects(() => generateIcons({ cwd: root, scale: -2 }), /Invalid scale/);
+    await assert.rejects(() => generateIcons({ cwd: root, scale: Number.NaN }), /Invalid scale/);
+  });
+});
+
+describe('currentColor normalization for customCollections', () => {
+  it('replaces hardcoded hex, rgb/hsl, and named fill/stroke colors while preserving keywords and url(#...)', () => {
+    const input = `
+      <!-- <path fill="#000"/> -->
+      <style>
+        .ink { fill: #231f20; stroke: rgb(17, 24, 39); fill-opacity: 0.8; stroke-width: 2; }
+        .keep { fill: none; stroke: url(#grad1); }
+        .imp { fill: black !important; }
+      </style>
+      <defs>
+        <linearGradient id="grad1">
+          <stop offset="0%" stop-color="#38bdf8"/>
+          <stop offset="100%" stop-color="#6366f1"/>
+        </linearGradient>
+      </defs>
+      <path fill="#000" stroke="#111827" d="M0 0h10"/>
+      <path fill="#fff8" stroke="#12345678" d="M0 1h10"/>
+      <path fill="rgb(0, 0, 0)" stroke="rgba(10, 20, 30, 0.5)" d="M0 2h10"/>
+      <path fill="hsl(210, 50%, 40%)" stroke="rebeccapurple" d="M0 3h10"/>
+      <path fill='black' stroke='DarkSlateGray' d="M0 4h10"/>
+      <path style="fill: #333; stroke: navy; stroke-width: 1.5; fill-opacity: 0.7" d="M0 5h10"/>
+      <path fill="none" stroke="transparent" d="M0 6h10"/>
+      <path fill="inherit" stroke="currentColor" d="M0 7h10"/>
+      <path fill="url(#grad1)" stroke="var(--brand-stroke)" d="M0 8h10"/>
+      <animate attributeName="opacity" from="0" to="1" fill="freeze"/>
+    `;
+
+    const normalized = normalizeSvgCurrentColor(input);
+
+    // Comment preserved untouched
+    assert.ok(normalized.includes('<!-- <path fill="#000"/> -->'));
+    // <style> declarations normalized while keeping non-color rules & preserved values
+    assert.ok(normalized.includes('.ink { fill: currentColor; stroke: currentColor; fill-opacity: 0.8; stroke-width: 2; }'));
+    assert.ok(normalized.includes('.keep { fill: none; stroke: url(#grad1); }'));
+    assert.ok(normalized.includes('.imp { fill: currentColor !important; }'));
+    // Gradient stops preserved
+    assert.ok(normalized.includes('stop-color="#38bdf8"'));
+    assert.ok(normalized.includes('stop-color="#6366f1"'));
+    // Hex, rgb, rgba, hsl, named colors replaced
+    assert.ok(normalized.includes('<path fill="currentColor" stroke="currentColor" d="M0 0h10"/>'));
+    assert.ok(normalized.includes('<path fill="currentColor" stroke="currentColor" d="M0 1h10"/>'));
+    assert.ok(normalized.includes('<path fill="currentColor" stroke="currentColor" d="M0 2h10"/>'));
+    assert.ok(normalized.includes('<path fill="currentColor" stroke="currentColor" d="M0 3h10"/>'));
+    assert.ok(normalized.includes(`<path fill='currentColor' stroke='currentColor' d="M0 4h10"/>`));
+    assert.ok(normalized.includes('style="fill: currentColor; stroke: currentColor; stroke-width: 1.5; fill-opacity: 0.7"'));
+    // Preserved values untouched
+    assert.ok(normalized.includes('<path fill="none" stroke="transparent" d="M0 6h10"/>'));
+    assert.ok(normalized.includes('<path fill="inherit" stroke="currentColor" d="M0 7h10"/>'));
+    assert.ok(normalized.includes('<path fill="url(#grad1)" stroke="var(--brand-stroke)" d="M0 8h10"/>'));
+    assert.ok(normalized.includes('<animate attributeName="opacity" from="0" to="1" fill="freeze"/>'));
+  });
+
+  it('supports per-collection object config, top-level currentColor default with opt-out, useId compatibility, and Vite watcher', async () => {
+    const root = createTempProject();
+    const monoDir = join(root, 'assets', 'mono');
+    const colorDir = join(root, 'assets', 'color');
+    mkdirSync(monoDir, { recursive: true });
+    mkdirSync(colorDir, { recursive: true });
+
+    // Includes root fill="#111", inner hardcoded stroke, and a gradient url(#g1)
+    writeFileSync(
+      join(monoDir, 'glyph.svg'),
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#111111">
+        <defs><linearGradient id="g1"><stop offset="0%" stop-color="#0ea5e9"/></linearGradient></defs>
+        <path stroke="rgb(15, 23, 42)" fill="none" d="M2 2h20v20H2z"/>
+        <circle cx="12" cy="12" r="5" fill="url(#g1)"/>
+      </svg>`,
+    );
+    writeFileSync(
+      join(colorDir, 'badge.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ef4444"/></svg>',
+    );
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Glyph from '~icons/mono/glyph';
+        import Badge from '~icons/color/badge';
+      `,
+    );
+
+    // 1. Per-collection object config via iconify-gen.config.json
+    writeFileSync(
+      join(root, 'iconify-gen.config.json'),
+      JSON.stringify({
+        customCollections: {
+          mono: { dir: './assets/mono', currentColor: true },
+          color: './assets/color',
+        },
+      }),
+    );
+
+    await generateIcons({ cwd: root });
+
+    const glyphSource = readFileSync(join(root, 'src', 'icons', 'mono', 'glyph.tsx'), 'utf8');
+    const badgeSource = readFileSync(join(root, 'src', 'icons', 'color', 'badge.tsx'), 'utf8');
+
+    assert.ok(glyphSource.includes('fill="currentColor"'));
+    assert.ok(glyphSource.includes('stroke="currentColor"'));
+    assert.ok(glyphSource.includes('fill="none"'));
+    assert.ok(glyphSource.includes('fill={`url(#${id}-g1)`}'));
+    assert.ok(glyphSource.includes('stopColor="#0ea5e9"'));
+    assert.equal(glyphSource.includes('#111111'), false);
+    assert.equal(glyphSource.includes('rgb(15, 23, 42)'), false);
+    assertValidTsx(glyphSource, 'glyph.tsx');
+
+    // Non-normalized collection preserves its hex color
+    assert.ok(badgeSource.includes('fill="#ef4444"'));
+    assertValidTsx(badgeSource, 'badge.tsx');
+
+    // 2. Top-level currentColor: true applies to string entries, while explicit currentColor: false opts out
+    await generateIcons({
+      cwd: root,
+      currentColor: true,
+      customCollections: {
+        mono: './assets/mono',
+        color: { dir: './assets/color', currentColor: false },
+      },
+    });
+
+    const glyphTopLevel = readFileSync(join(root, 'src', 'icons', 'mono', 'glyph.tsx'), 'utf8');
+    const badgeOptOut = readFileSync(join(root, 'src', 'icons', 'color', 'badge.tsx'), 'utf8');
+    assert.ok(glyphTopLevel.includes('fill="currentColor"'));
+    assert.ok(badgeOptOut.includes('fill="#ef4444"'));
+
+    // 3. Vite plugin configureServer watches resolved dirs from object customCollections
+    const plugin = iconifyGen({
+      cwd: root,
+      log: false,
+      customCollections: {
+        mono: { dir: './assets/mono', currentColor: true },
+      },
+    });
+    const addedDirs: string[] = [];
+    plugin.configureServer({
+      watcher: {
+        on() {},
+        add(paths) {
+          addedDirs.push(...(Array.isArray(paths) ? paths : [paths]));
+        },
+      },
+    });
+    assert.ok(addedDirs.includes(resolve(root, 'assets', 'mono')));
+  });
+});
+
+describe('React 18 forwardRef option', () => {
+  it('wraps tsx and jsx components in forwardRef across jsx/raw modes while preserving displayName, defaultProps, and useId', () => {
+    const plainBody = '<path fill="currentColor" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>';
+    const gradBody =
+      '<defs><linearGradient id="g"><stop offset="0%" stop-color="#fff"/></linearGradient></defs><rect width="24" height="24" fill="url(#g)"/>';
+
+    // 1. TSX + JSX + plain (no useId)
+    const tsxPlain = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+      forwardRef: true,
+      defaultProps: { 'aria-hidden': true },
+    });
+    assert.ok(tsxPlain.includes("import { forwardRef, type SVGProps } from 'react';"));
+    assert.equal(tsxPlain.includes('useId'), false);
+    assert.ok(tsxPlain.includes('const Home = forwardRef<SVGSVGElement, SVGProps<SVGSVGElement>>((props, ref) => {'));
+    assert.ok(tsxPlain.includes('aria-hidden={true} {...props} ref={ref}>'));
+    assert.ok(tsxPlain.includes('Home.displayName = "mdi:home";'));
+    assert.ok(tsxPlain.includes('export default Home;'));
+    assertValidTsx(tsxPlain, 'home-forward-ref.tsx');
+
+    // 2. TSX + JSX + SVG IDs (forwardRef + useId)
+    const tsxIds = renderIconFile({
+      ref: { set: 'brand', name: '24-grad' },
+      body: gradBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+      forwardRef: true,
+    });
+    assert.ok(tsxIds.includes("import { forwardRef, useId, type SVGProps } from 'react';"));
+    assert.ok(tsxIds.includes('const Icon24Grad = forwardRef<SVGSVGElement, SVGProps<SVGSVGElement>>((props, ref) => {'));
+    assert.ok(tsxIds.includes('const id = useId();'));
+    assert.ok(tsxIds.includes('ref={ref}'));
+    assert.ok(tsxIds.includes('Icon24Grad.displayName = "brand:24-grad";'));
+    assert.ok(tsxIds.includes('export default Icon24Grad;'));
+    assertValidTsx(tsxIds, '24-grad-forward-ref.tsx');
+
+    // 3. JSX + JSX + plain (no TS generics)
+    const jsxPlain = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+      forwardRef: true,
+    });
+    assert.ok(jsxPlain.includes("import { forwardRef } from 'react';"));
+    assert.equal(jsxPlain.includes('SVGProps'), false);
+    assert.ok(jsxPlain.includes('const Home = forwardRef((props, ref) => {'));
+    assert.ok(jsxPlain.includes('{...props} ref={ref}>'));
+    assert.ok(jsxPlain.includes('Home.displayName = "mdi:home";'));
+    assert.ok(jsxPlain.includes('export default Home;'));
+    assertValidTsx(jsxPlain, 'home-forward-ref.jsx');
+
+    // 4. JSX + JSX + SVG IDs
+    const jsxIds = renderIconFile({
+      ref: { set: 'brand', name: 'logo' },
+      body: gradBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+      forwardRef: true,
+    });
+    assert.ok(jsxIds.includes("import { forwardRef, useId } from 'react';"));
+    assert.ok(jsxIds.includes('const id = useId();'));
+    assertValidTsx(jsxIds, 'logo-forward-ref.jsx');
+
+    // 5. TSX + raw renderMode + forwardRef + useId
+    const tsxRaw = renderIconFile({
+      ref: { set: 'brand', name: 'logo' },
+      body: gradBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'raw',
+      header: '/* test */',
+      forwardRef: true,
+      defaultProps: { focusable: false },
+    });
+    assert.ok(tsxRaw.includes("import { forwardRef, useId, type SVGProps } from 'react';"));
+    assert.ok(tsxRaw.includes('focusable={false}'));
+    assert.ok(tsxRaw.includes('{...props}'));
+    assert.ok(tsxRaw.includes('ref={ref}'));
+    assert.ok(tsxRaw.includes('dangerouslySetInnerHTML='));
+    assert.ok(tsxRaw.includes('Logo.displayName = "brand:logo";'));
+    assert.ok(tsxRaw.includes('export default Logo;'));
+    assertValidTsx(tsxRaw, 'logo-raw-forward-ref.tsx');
+  });
+
+  it('supports forwardRef via generateIcons config and CLI flags (--forward-ref, --scale, --size-mode, --current-color)', async () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.ok(help.includes('--forward-ref'));
+    assert.ok(help.includes('--scale'));
+    assert.ok(help.includes('--size-mode'));
+    assert.ok(help.includes('--current-color'));
+
+    const root = createTempProject();
+    mkdirSync(join(root, 'svg'), { recursive: true });
+    writeFileSync(
+      join(root, 'svg', 'wordmark.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 32"><path fill="#000000" d="M0 0h120v32H0z"/></svg>',
+    );
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Wordmark from '~icons/brand/wordmark';\n");
+
+    const output = execFileSync(
+      process.execPath,
+      [cliPath, '--custom', 'brand=./svg', '--current-color', '--size-mode', 'aspect', '--scale', '1.25', '--forward-ref'],
+      { cwd: root, encoding: 'utf8' },
+    );
+
+    assert.ok(output.includes('1 written'));
+    const source = readFileSync(join(root, 'src', 'icons', 'brand', 'wordmark.tsx'), 'utf8');
+    assert.ok(source.includes("import { forwardRef, type SVGProps } from 'react';"));
+    assert.ok(source.includes('width="4.69em" height="1.25em" viewBox="0 0 120 32" {...props} ref={ref}'));
+    assert.ok(source.includes('fill="currentColor"'));
+    assert.ok(source.includes('Wordmark.displayName = "brand:wordmark";'));
+    assert.ok(source.includes('export default Wordmark;'));
+    assertValidTsx(source, 'wordmark.tsx');
+
+    // Also verify forwardRef via iconify-gen.config.json
+    const rootCfg = createTempProject();
+    writeFileSync(join(rootCfg, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+    writeFileSync(join(rootCfg, 'iconify-gen.config.json'), JSON.stringify({ forwardRef: true }));
+
+    await generateIcons({ cwd: rootCfg });
+    const cfgHome = readFileSync(join(rootCfg, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(cfgHome.includes("import { forwardRef, type SVGProps } from 'react';"));
+    assert.ok(cfgHome.includes('const Home = forwardRef<SVGSVGElement, SVGProps<SVGSVGElement>>((props, ref) => {'));
+    assertValidTsx(cfgHome, 'home-cfg-forward-ref.tsx');
   });
 });

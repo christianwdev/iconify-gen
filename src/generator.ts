@@ -12,13 +12,18 @@ import {
   scanFileForIcons,
   scanIconImportsWithIndexAsync,
 } from './scan.js';
+import { normalizeSvgCurrentColor } from './svgToJsx.js';
 import type {
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconFormat,
   IconifyGenOptions,
   IconRef,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
   WatchIconsHandle,
   WatchIconsOptions,
 } from './types.js';
@@ -120,16 +125,41 @@ function parseOptionsRecord(raw: unknown): IconifyGenOptions {
   if (typeof raw.fetch === 'boolean') parsed.fetch = raw.fetch;
 
   if (isObjectRecord(raw.customCollections)) {
-    const customCollections: Record<string, string> = {};
+    const customCollections: Record<string, CustomCollectionConfig> = {};
 
     for (const [key, value] of Object.entries(raw.customCollections)) {
       if (typeof value === 'string') {
         customCollections[key] = value;
+      } else if (isObjectRecord(value) && typeof value.dir === 'string') {
+        customCollections[key] =
+          typeof value.currentColor === 'boolean'
+            ? { dir: value.dir, currentColor: value.currentColor }
+            : { dir: value.dir };
       }
     }
 
     parsed.customCollections = customCollections;
   }
+
+  if (typeof raw.currentColor === 'boolean') parsed.currentColor = raw.currentColor;
+
+  if (isObjectRecord(raw.defaultProps)) {
+    const defaultProps: DefaultSvgProps = {};
+
+    for (const [key, value] of Object.entries(raw.defaultProps)) {
+      if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+        defaultProps[key] = value;
+      }
+    }
+
+    parsed.defaultProps = defaultProps;
+  }
+
+  if (typeof raw.scale === 'number') parsed.scale = raw.scale;
+
+  if (raw.sizeMode === 'square' || raw.sizeMode === 'aspect') parsed.sizeMode = raw.sizeMode;
+
+  if (typeof raw.forwardRef === 'boolean') parsed.forwardRef = raw.forwardRef;
 
   if (Array.isArray(raw.ignore) && raw.ignore.every(item => typeof item === 'string')) {
     parsed.ignore = raw.ignore;
@@ -176,6 +206,24 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
   const renderMode: RenderMode = merged.renderMode ?? 'jsx';
   const check = merged.check ?? false;
   const fetch = merged.fetch ?? false;
+  const currentColor = merged.currentColor ?? false;
+  const scale = merged.scale ?? 1;
+
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`Invalid scale "${String(scale)}". Expected a positive finite number.`);
+  }
+
+  const sizeMode: SizeMode = merged.sizeMode ?? 'square';
+
+  if (sizeMode !== 'square' && sizeMode !== 'aspect') {
+    throw new Error(`Invalid sizeMode "${String(sizeMode)}". Expected "square" or "aspect".`);
+  }
+
+  const forwardRef = merged.forwardRef ?? false;
+  const defaultProps: DefaultSvgProps = {
+    ...fileConfig.defaultProps,
+    ...options.defaultProps,
+  };
   const ignore = new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]);
   const header = merged.header ?? DEFAULT_HEADER;
 
@@ -183,17 +231,46 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
     ...fileConfig.customCollections,
     ...options.customCollections,
   };
-  const customCollections: Record<string, string> = {};
+  const customCollections: Record<string, ResolvedCustomCollection> = {};
 
-  for (const [key, dir] of Object.entries(rawCustomCollections)) {
+  for (const [key, entry] of Object.entries(rawCustomCollections)) {
     const normalizedSet = key.trim().toLowerCase();
 
-    if (normalizedSet && dir) {
-      customCollections[normalizedSet] = resolve(cwd, dir);
+    if (!normalizedSet || !entry) continue;
+
+    if (typeof entry === 'string') {
+      if (entry) {
+        customCollections[normalizedSet] = {
+          dir: resolve(cwd, entry),
+          currentColor,
+        };
+      }
+    } else if (entry.dir) {
+      customCollections[normalizedSet] = {
+        dir: resolve(cwd, entry.dir),
+        currentColor: entry.currentColor ?? currentColor,
+      };
     }
   }
 
-  return { cwd, srcDirs, outDir, prefix, format, renderMode, check, fetch, customCollections, ignore, header };
+  return {
+    cwd,
+    srcDirs,
+    outDir,
+    prefix,
+    format,
+    renderMode,
+    check,
+    fetch,
+    customCollections,
+    currentColor,
+    defaultProps,
+    scale,
+    sizeMode,
+    forwardRef,
+    ignore,
+    header,
+  };
 }
 
 function resolveLocalCollectionPath(set: string, resolvers: NodeRequire[]): string | null {
@@ -304,10 +381,12 @@ async function resolveCustomSvgPath(
 
 async function loadCustomSvgIcon({
   dir,
+  currentColor,
   ref,
   dirListingCache,
 }: {
   dir: string;
+  currentColor: boolean;
   ref: IconRef;
   dirListingCache: Map<string, Map<string, string> | null>;
 }): Promise<IconifyIcon> {
@@ -350,6 +429,13 @@ async function loadCustomSvgIcon({
     throw new Error(
       `SVG file "${svgPath}" for custom icon "${ref.set}:${ref.name}" is missing a valid viewBox or width/height.`,
     );
+  }
+
+  if (currentColor) {
+    return {
+      ...data,
+      body: normalizeSvgCurrentColor(data.body),
+    };
   }
 
   return data;
@@ -533,6 +619,10 @@ async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> 
   await removeEmptyDirsAsync(dirname(absDir), absStop);
 }
 
+function formatScaleEm(scale: number): string {
+  return `${Number(scale.toFixed(6))}em`;
+}
+
 async function writeRenderedIconAsync({
   ref,
   data,
@@ -546,16 +636,26 @@ async function writeRenderedIconAsync({
   resolved: ResolvedIconifyGenOptions;
   ensuredDirs: Set<string>;
 }): Promise<'written' | 'unchanged'> {
-  const svg = iconToSVG(data);
+  const heightEm = formatScaleEm(resolved.scale);
+  const svg =
+    resolved.sizeMode === 'aspect'
+      ? iconToSVG(data, { height: heightEm })
+      : iconToSVG(data, { width: heightEm, height: heightEm });
   const viewBox = svg.attributes.viewBox || '0 0 24 24';
+  const width = svg.attributes.width ?? heightEm;
+  const height = svg.attributes.height ?? heightEm;
 
   const contents = renderIconFile({
     ref,
     body: svg.body,
     viewBox,
+    width,
+    height,
     format: resolved.format,
     renderMode: resolved.renderMode,
     header: resolved.header,
+    defaultProps: resolved.defaultProps,
+    forwardRef: resolved.forwardRef,
   });
 
   const existing = await readTextIfExists(filePath);
@@ -613,11 +713,12 @@ async function generateTargetRefs({
 
   await mapWithConcurrency(refs, IO_CONCURRENCY, async ref => {
     const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
-    const customDir = resolved.customCollections[ref.set];
+    const customCollection = resolved.customCollections[ref.set];
 
-    if (customDir) {
+    if (customCollection) {
       const data = await loadCustomSvgIcon({
-        dir: customDir,
+        dir: customCollection.dir,
+        currentColor: customCollection.currentColor,
         ref,
         dirListingCache: customDirListingCache,
       });
@@ -870,8 +971,8 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
       let matchedCustom = false;
 
-      for (const [set, customDir] of Object.entries(resolved.customCollections)) {
-        if (!isInsideDir(absPath, customDir)) continue;
+      for (const [set, customCollection] of Object.entries(resolved.customCollections)) {
+        if (!isInsideDir(absPath, customCollection.dir)) continue;
 
         if (extname(absPath).toLowerCase() === '.svg') {
           const name = basename(absPath, extname(absPath)).toLowerCase();
@@ -1046,7 +1147,10 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 }
 
 function collectWatchDirs(resolved: ResolvedIconifyGenOptions): string[] {
-  const candidates = [...resolved.srcDirs, ...Object.values(resolved.customCollections)];
+  const candidates = [
+    ...resolved.srcDirs,
+    ...Object.values(resolved.customCollections).map(collection => collection.dir),
+  ];
   const unique = [...new Set(candidates.map(dir => resolve(dir)))];
 
   // Avoid adding a subdirectory if one of its parent directories is already watched recursively.

@@ -2,6 +2,22 @@ export type IconFormat = 'tsx' | 'jsx';
 
 export type RenderMode = 'jsx' | 'raw';
 
+export type SizeMode = 'square' | 'aspect';
+
+export type DefaultSvgProps = Record<string, string | number | boolean>;
+
+export type CustomCollectionConfig =
+  | string
+  | {
+      dir: string;
+      currentColor?: boolean;
+    };
+
+export type ResolvedCustomCollection = {
+  dir: string;
+  currentColor: boolean;
+};
+
 export type IconRef = {
   set: string;
   name: string;
@@ -16,7 +32,12 @@ export type IconifyGenOptions = {
   renderMode?: RenderMode;
   check?: boolean;
   fetch?: boolean;
-  customCollections?: Record<string, string>;
+  customCollections?: Record<string, CustomCollectionConfig>;
+  currentColor?: boolean;
+  defaultProps?: DefaultSvgProps;
+  scale?: number;
+  sizeMode?: SizeMode;
+  forwardRef?: boolean;
   ignore?: string[];
   header?: string;
 };
@@ -30,7 +51,12 @@ export type ResolvedIconifyGenOptions = {
   renderMode: RenderMode;
   check: boolean;
   fetch: boolean;
-  customCollections: Record<string, string>;
+  customCollections: Record<string, ResolvedCustomCollection>;
+  currentColor: boolean;
+  defaultProps: DefaultSvgProps;
+  scale: number;
+  sizeMode: SizeMode;
+  forwardRef: boolean;
   ignore: Set<string>;
   header: string;
 };

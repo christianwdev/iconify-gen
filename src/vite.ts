@@ -59,7 +59,7 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
     configureServer(server) {
       const resolved = syncer.getResolvedOptions();
       const outDirPrefix = `${resolved.outDir}${sep}`;
-      const customDirs = Object.values(resolved.customCollections);
+      const customDirs = Object.values(resolved.customCollections).map(collection => collection.dir);
 
       if (customDirs.length > 0) {
         server.watcher.add?.(customDirs);
