@@ -18,9 +18,15 @@ export type ResolvedCustomCollection = {
   currentColor: boolean;
 };
 
+export type IconLocation = {
+  file: string;
+  line: number;
+};
+
 export type IconRef = {
   set: string;
   name: string;
+  locations?: IconLocation[];
 };
 
 export type IconifyGenOptions = {

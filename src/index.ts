@@ -1,4 +1,9 @@
 export {
+  damerauLevenshteinDistance,
+  formatIconLocations,
+  suggestIconNames,
+} from './diagnostics.js';
+export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
   formatBytes,
@@ -35,6 +40,7 @@ export type {
   IconDiskStatus,
   IconFormat,
   IconifyGenOptions,
+  IconLocation,
   IconRef,
   IconSetStats,
   IconSourceType,
