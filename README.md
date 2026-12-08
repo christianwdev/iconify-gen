@@ -63,10 +63,17 @@ Map any prefix to a local directory of `.svg` files so your own brand marks and 
 ```json
 {
   "customCollections": {
-    "brand": "./src/assets/svg"
+    "brand": "./src/assets/svg",
+    "ui": {
+      "dir": "./src/assets/ui-icons",
+      "currentColor": true
+    }
   }
 }
 ```
+
+- Pass a string path (`"brand": "./src/assets/svg"`) to preserve original SVG colors.
+- Pass `{ "dir": "...", "currentColor": true }` (or set top-level `"currentColor": true` / `--current-color`) to automatically normalize hardcoded monochrome hex, `rgb()`/`hsl()`, and named `fill` / `stroke` colors in custom SVGs to `currentColor` while preserving `none`, `transparent`, `inherit`, `currentColor`, `url(#...)`, and `var(...)`.
 
 ```tsx
 import BrandLogo from '~icons/brand/logo';
@@ -77,6 +84,48 @@ export function Header() {
 ```
 
 You can also pass custom collections on the CLI with `--custom brand=./src/assets/svg`.
+
+## Default props, sizing, and React 18 `forwardRef`
+
+### Default `<svg>` props (`defaultProps`)
+
+Emit default attributes on every generated `<svg>` element before `{...props}` so callers can still override any attribute per usage:
+
+```json
+{
+  "defaultProps": {
+    "aria-hidden": true,
+    "focusable": false,
+    "className": "icon"
+  }
+}
+```
+
+### Scaling & aspect-ratio sizing (`scale`, `sizeMode`)
+
+By default, icons emit `width="1em" height="1em"` for backwards compatibility. Customize sizing via `scale` and `sizeMode`:
+
+- `scale`: Multiplies dimensions in `em` (e.g. `"scale": 1.25` emits `1.25em`).
+- `sizeMode`: `"square"` (default, `width === height`) or `"aspect"` (computes `width` and `height` from each icon's `viewBox`, so a wide logo with `viewBox="0 0 120 32"` emits `width="3.75em" height="1em"` instead of squishing to `1em × 1em`).
+
+```json
+{
+  "scale": 1.25,
+  "sizeMode": "aspect"
+}
+```
+
+### React 18 `forwardRef`
+
+Generated components default to plain functions (`forwardRef: false`) with zero wrapper overhead for React 19. For React 18 apps that pass `ref` to icons, enable `forwardRef: true` (or `--forward-ref`):
+
+```json
+{
+  "forwardRef": true
+}
+```
+
+Components are wrapped in `forwardRef<SVGSVGElement, SVGProps<SVGSVGElement>>((props, ref) => ...)` (or JS `forwardRef((props, ref) => ...)` in `jsx` format), forwarding `ref={ref}` to `<svg>` while preserving `.displayName` and `useId()` scoping.
 
 ## Framework auto-sync
 
@@ -128,8 +177,11 @@ npx iconify-gen
 # Fetch missing sets from api.iconify.design when not installed locally
 npx iconify-gen --fetch
 
-# Map local SVG directories
-npx iconify-gen --custom brand=./src/assets/svg
+# Map local SVG directories (with optional currentColor normalization & aspect-ratio sizing)
+npx iconify-gen --custom brand=./src/assets/svg --current-color --size-mode aspect --scale 1.25
+
+# Emit React 18 forwardRef components
+npx iconify-gen --forward-ref
 
 # Watch for changes
 npx iconify-gen --watch
@@ -172,9 +224,21 @@ Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, r
   "prefix": "~icons",
   "format": "tsx",
   "renderMode": "jsx",
+  "scale": 1,
+  "sizeMode": "square",
+  "forwardRef": false,
+  "defaultProps": {
+    "aria-hidden": true,
+    "focusable": false
+  },
   "fetch": false,
+  "currentColor": false,
   "customCollections": {
-    "brand": "./src/assets/svg"
+    "brand": "./src/assets/svg",
+    "ui": {
+      "dir": "./src/assets/ui-icons",
+      "currentColor": true
+    }
   }
 }
 ```
@@ -186,8 +250,13 @@ Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, r
 | `prefix` | `"~icons"` | Import path prefix to scan |
 | `format` | `"tsx"` | Output format (`"tsx"` with `SVGProps<SVGSVGElement>` or `"jsx"`) |
 | `renderMode` | `"jsx"` | `"jsx"` for real JSX SVG elements, or `"raw"` for `dangerouslySetInnerHTML` |
+| `defaultProps` | `{}` | Default attributes emitted on `<svg>` before `{...props}` (caller props override defaults) |
+| `scale` | `1` | Scale multiplier for icon dimensions in `em` (e.g. `1.25` → `1.25em`) |
+| `sizeMode` | `"square"` | `"square"` (`width === height`) or `"aspect"` (preserve `viewBox` aspect ratio) |
+| `forwardRef` | `false` | Wrap generated components in `React.forwardRef` for React 18 compatibility |
+| `currentColor` | `false` | Default `currentColor` normalization for `customCollections` (can be overridden per collection) |
 | `fetch` | `false` | Fetch missing icon sets from `api.iconify.design` when not installed locally |
-| `customCollections` | `{}` | Map custom set prefixes to local directories of `.svg` files |
+| `customCollections` | `{}` | Map custom set prefixes to local SVG directories (`string` or `{ dir, currentColor? }`) |
 | `check` | `false` | Check for missing/changed/unused icons without writing |
 
 ## License

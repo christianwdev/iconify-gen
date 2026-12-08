@@ -18,7 +18,10 @@ import {
   scanFileForIcons,
   scanIconImportsWithIndexAsync,
 } from './scan.js';
+import { normalizeSvgCurrentColor } from './svgToJsx.js';
 import type {
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconDiskStatus,
   IconFormat,
@@ -30,7 +33,9 @@ import type {
   InspectedIcon,
   InspectIconsResult,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
   UnusedIconFile,
   WatchIconsHandle,
   WatchIconsOptions,
@@ -152,16 +157,41 @@ function parseOptionsRecord(raw: unknown): IconifyGenOptions {
   if (typeof raw.fetch === 'boolean') parsed.fetch = raw.fetch;
 
   if (isObjectRecord(raw.customCollections)) {
-    const customCollections: Record<string, string> = {};
+    const customCollections: Record<string, CustomCollectionConfig> = {};
 
     for (const [key, value] of Object.entries(raw.customCollections)) {
       if (typeof value === 'string') {
         customCollections[key] = value;
+      } else if (isObjectRecord(value) && typeof value.dir === 'string') {
+        customCollections[key] = {
+          dir: value.dir,
+          ...(typeof value.currentColor === 'boolean' ? { currentColor: value.currentColor } : {}),
+        };
       }
     }
 
     parsed.customCollections = customCollections;
   }
+
+  if (typeof raw.currentColor === 'boolean') parsed.currentColor = raw.currentColor;
+
+  if (isObjectRecord(raw.defaultProps)) {
+    const defaultProps: DefaultSvgProps = {};
+
+    for (const [key, value] of Object.entries(raw.defaultProps)) {
+      if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+        defaultProps[key] = value;
+      }
+    }
+
+    parsed.defaultProps = defaultProps;
+  }
+
+  if (typeof raw.scale === 'number') parsed.scale = raw.scale;
+
+  if (raw.sizeMode === 'square' || raw.sizeMode === 'aspect') parsed.sizeMode = raw.sizeMode;
+
+  if (typeof raw.forwardRef === 'boolean') parsed.forwardRef = raw.forwardRef;
 
   if (Array.isArray(raw.ignore) && raw.ignore.every(item => typeof item === 'string')) {
     parsed.ignore = raw.ignore;
@@ -208,6 +238,24 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
   const renderMode: RenderMode = merged.renderMode ?? 'jsx';
   const check = merged.check ?? false;
   const fetch = merged.fetch ?? false;
+  const currentColor = merged.currentColor ?? false;
+  const scale = merged.scale ?? 1;
+
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`Invalid scale "${String(scale)}". Expected a positive finite number.`);
+  }
+
+  const sizeMode: SizeMode = merged.sizeMode ?? 'square';
+
+  if (sizeMode !== 'square' && sizeMode !== 'aspect') {
+    throw new Error(`Invalid sizeMode "${String(sizeMode)}". Expected "square" or "aspect".`);
+  }
+
+  const forwardRef = merged.forwardRef ?? false;
+  const defaultProps: DefaultSvgProps = {
+    ...fileConfig.defaultProps,
+    ...options.defaultProps,
+  };
   const ignore = new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]);
   const header = merged.header ?? DEFAULT_HEADER;
 
@@ -215,17 +263,38 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
     ...fileConfig.customCollections,
     ...options.customCollections,
   };
-  const customCollections: Record<string, string> = {};
+  const customCollections: Record<string, ResolvedCustomCollection> = {};
 
-  for (const [key, dir] of Object.entries(rawCustomCollections)) {
+  for (const [key, entry] of Object.entries(rawCustomCollections)) {
     const normalizedSet = key.trim().toLowerCase();
+    const dir = typeof entry === 'string' ? entry : entry?.dir;
 
     if (normalizedSet && dir) {
-      customCollections[normalizedSet] = resolve(cwd, dir);
+      customCollections[normalizedSet] = {
+        dir: resolve(cwd, dir),
+        currentColor: typeof entry === 'string' ? currentColor : (entry.currentColor ?? currentColor),
+      };
     }
   }
 
-  return { cwd, srcDirs, outDir, prefix, format, renderMode, check, fetch, customCollections, ignore, header };
+  return {
+    cwd,
+    srcDirs,
+    outDir,
+    prefix,
+    format,
+    renderMode,
+    check,
+    fetch,
+    customCollections,
+    currentColor,
+    defaultProps,
+    scale,
+    sizeMode,
+    forwardRef,
+    ignore,
+    header,
+  };
 }
 
 function resolveLocalCollectionPath(set: string, resolvers: NodeRequire[]): string | null {
@@ -336,11 +405,13 @@ async function resolveCustomSvgPath(
 
 async function loadCustomSvgIcon({
   dir,
+  currentColor,
   ref,
   cwd,
   dirListingCache,
 }: {
   dir: string;
+  currentColor: boolean;
   ref: IconRef;
   cwd: string;
   dirListingCache: Map<string, Map<string, string> | null>;
@@ -398,7 +469,7 @@ async function loadCustomSvgIcon({
     );
   }
 
-  return data;
+  return currentColor ? { ...data, body: normalizeSvgCurrentColor(data.body) } : data;
 }
 
 function chunkIconNames(names: string[]): string[][] {
@@ -609,16 +680,21 @@ function renderIconFromData({
   data: IconifyIcon;
   resolved: ResolvedIconifyGenOptions;
 }): string {
-  const svg = iconToSVG(data);
+  const heightEm = `${Number(resolved.scale.toFixed(6))}em`;
+  const svg = iconToSVG(data, resolved.sizeMode === 'aspect' ? { height: heightEm } : { width: heightEm, height: heightEm });
   const viewBox = svg.attributes.viewBox || '0 0 24 24';
 
   return renderIconFile({
     ref,
     body: svg.body,
     viewBox,
+    width: svg.attributes.width ?? heightEm,
+    height: svg.attributes.height ?? heightEm,
     format: resolved.format,
     renderMode: resolved.renderMode,
     header: resolved.header,
+    defaultProps: resolved.defaultProps,
+    forwardRef: resolved.forwardRef,
   });
 }
 
@@ -692,11 +768,12 @@ async function generateTargetRefs({
 
   await mapWithConcurrency(refs, IO_CONCURRENCY, async ref => {
     const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
-    const customDir = resolved.customCollections[ref.set];
+    const customCollection = resolved.customCollections[ref.set];
 
-    if (customDir) {
+    if (customCollection) {
       const data = await loadCustomSvgIcon({
-        dir: customDir,
+        dir: customCollection.dir,
+        currentColor: customCollection.currentColor,
         ref,
         cwd: resolved.cwd,
         dirListingCache: customDirListingCache,
@@ -884,9 +961,9 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
   await mapWithConcurrency(indexedRefs, IO_CONCURRENCY, async ({ ref, index }) => {
     const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
     const relFile = toRelativePosix(resolved.cwd, filePath);
-    const customDir = resolved.customCollections[ref.set];
-    const localCollection = customDir ? null : (localCollections.get(ref.set) ?? null);
-    const source: IconSourceType = customDir ? 'custom' : localCollection ? 'local' : 'remote';
+    const customCollection = resolved.customCollections[ref.set];
+    const localCollection = customCollection ? null : (localCollections.get(ref.set) ?? null);
+    const source: IconSourceType = customCollection ? 'custom' : localCollection ? 'local' : 'remote';
 
     const buf = await readBufferIfExists(filePath);
     const bytes = buf ? buf.byteLength : 0;
@@ -900,10 +977,11 @@ export async function inspectIcons(options: IconifyGenOptions = {}): Promise<Ins
         ? existingText.replace(/\r\n/g, '\n')
         : existingText;
 
-      if (source === 'custom' && customDir) {
+      if (source === 'custom' && customCollection) {
         try {
           const data = await loadCustomSvgIcon({
-            dir: customDir,
+            dir: customCollection.dir,
+            currentColor: customCollection.currentColor,
             ref,
             cwd: resolved.cwd,
             dirListingCache: customDirListingCache,
@@ -1173,8 +1251,8 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
       let matchedCustom = false;
 
-      for (const [set, customDir] of Object.entries(resolved.customCollections)) {
-        if (!isInsideDir(absPath, customDir)) continue;
+      for (const [set, customCollection] of Object.entries(resolved.customCollections)) {
+        if (!isInsideDir(absPath, customCollection.dir)) continue;
 
         if (extname(absPath).toLowerCase() === '.svg') {
           const name = basename(absPath, extname(absPath)).toLowerCase();
@@ -1350,8 +1428,12 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 }
 
 function collectWatchDirs(resolved: ResolvedIconifyGenOptions): string[] {
-  const candidates = [...resolved.srcDirs, ...Object.values(resolved.customCollections)];
-  const unique = [...new Set(candidates.map(dir => resolve(dir)))];
+  const uniqueSet = new Set<string>();
+
+  for (const dir of resolved.srcDirs) uniqueSet.add(resolve(dir));
+  for (const collection of Object.values(resolved.customCollections)) uniqueSet.add(resolve(collection.dir));
+
+  const unique = [...uniqueSet];
 
   // Avoid adding a subdirectory if one of its parent directories is already watched recursively.
   return unique.filter(dir => !unique.some(other => other !== dir && dir.startsWith(`${other}${sep}`)));

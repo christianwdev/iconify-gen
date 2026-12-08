@@ -1,5 +1,8 @@
 import { convertSvgBodyToJsx, scopeRawSvgIds } from './svgToJsx.js';
-import type { IconFormat, IconRef, RenderMode } from './types.js';
+import type { DefaultSvgProps, IconFormat, IconRef, RenderMode } from './types.js';
+
+const VALID_JSX_ATTR_NAME = /^[a-zA-Z_][\w:-]*$/;
+const DISALLOWED_DEFAULT_PROPS = new Set(['ref', 'dangerouslySetInnerHTML']);
 
 const RESERVED_IDENTIFIERS = new Set([
   'break',
@@ -57,70 +60,105 @@ export function toComponentName(iconName: string): string {
   return pascal;
 }
 
-function buildReactImport({ format, hasIds }: { format: IconFormat; hasIds: boolean }): string {
-  if (format === 'tsx') {
-    return hasIds
-      ? "import { useId, type SVGProps } from 'react';\n\n"
-      : "import type { SVGProps } from 'react';\n\n";
+function buildReactImport({
+  format,
+  hasIds,
+  forwardRef,
+}: {
+  format: IconFormat;
+  hasIds: boolean;
+  forwardRef: boolean;
+}): string {
+  const specifiers: string[] = [];
+
+  if (forwardRef) specifiers.push('forwardRef');
+  if (hasIds) specifiers.push('useId');
+  if (format === 'tsx') specifiers.push('type SVGProps');
+
+  if (specifiers.length === 0) return '';
+
+  if (specifiers.length === 1 && specifiers[0] === 'type SVGProps') {
+    return "import type { SVGProps } from 'react';\n\n";
   }
 
-  return hasIds ? "import { useId } from 'react';\n\n" : '';
+  return `import { ${specifiers.join(', ')} } from 'react';\n\n`;
+}
+
+function formatSvgProp({ name, value }: { name: string; value: string | number | boolean }): string {
+  if (!VALID_JSX_ATTR_NAME.test(name) || DISALLOWED_DEFAULT_PROPS.has(name)) {
+    throw new Error(`Invalid defaultProps attribute name "${name}".`);
+  }
+
+  if (typeof value === 'string') return `${name}=${JSON.stringify(value)}`;
+
+  if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+    return `${name}={${value}}`;
+  }
+
+  throw new Error(`Invalid defaultProps value for "${name}": expected a string, boolean, or finite number.`);
 }
 
 export function renderIconFile({
   ref,
   body,
   viewBox,
+  width = '1em',
+  height = '1em',
   format,
   renderMode,
   header,
+  defaultProps,
+  forwardRef = false,
 }: {
   ref: IconRef;
   body: string;
   viewBox: string;
+  width?: string;
+  height?: string;
   format: IconFormat;
   renderMode: RenderMode;
   header: string;
+  defaultProps?: DefaultSvgProps;
+  forwardRef?: boolean;
 }): string {
   const component = toComponentName(ref.name);
-  const propsSignature = format === 'tsx' ? 'props: SVGProps<SVGSVGElement>' : 'props';
+  const svgAttrs: string[] = [];
+  const mergedProps: DefaultSvgProps = {
+    xmlns: 'http://www.w3.org/2000/svg',
+    width,
+    height,
+    viewBox,
+    ...defaultProps,
+  };
 
-  if (renderMode === 'raw') {
-    const { htmlExpr, hasIds } = scopeRawSvgIds(body);
-    const reactImport = buildReactImport({ format, hasIds });
-    const idHook = hasIds ? '  const id = useId();\n\n' : '';
-
-    return `${header}
-${reactImport}export default function ${component}(${propsSignature}) {
-${idHook}  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width="1em"
-      height="1em"
-      viewBox=${JSON.stringify(viewBox)}
-      {...props}
-      dangerouslySetInnerHTML={{ __html: ${htmlExpr} }}
-    />
-  );
-}
-
-${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
-`;
+  for (const [name, value] of Object.entries(mergedProps)) {
+    svgAttrs.push(formatSvgProp({ name, value }));
   }
 
-  const { jsx: jsxBody, hasIds } = convertSvgBodyToJsx(body);
-  const reactImport = buildReactImport({ format, hasIds });
+  svgAttrs.push('{...props}');
+  if (forwardRef) svgAttrs.push('ref={ref}');
+
+  let hasIds: boolean;
+  let jsxElement: string;
+
+  if (renderMode === 'raw') {
+    const raw = scopeRawSvgIds(body);
+    hasIds = raw.hasIds;
+    svgAttrs.push(`dangerouslySetInnerHTML={{ __html: ${raw.htmlExpr} }}`);
+    jsxElement = `    <svg\n      ${svgAttrs.join('\n      ')}\n    />`;
+  } else {
+    const converted = convertSvgBodyToJsx(body);
+    hasIds = converted.hasIds;
+    jsxElement = `    <svg ${svgAttrs.join(' ')}>\n      ${converted.jsx}\n    </svg>`;
+  }
+
+  const reactImport = buildReactImport({ format, hasIds, forwardRef });
   const idHook = hasIds ? '  const id = useId();\n\n' : '';
+  const opening = forwardRef
+    ? `const ${component} = forwardRef${format === 'tsx' ? '<SVGSVGElement, SVGProps<SVGSVGElement>>' : ''}((props, ref) => {`
+    : `export default function ${component}(${format === 'tsx' ? 'props: SVGProps<SVGSVGElement>' : 'props'}) {`;
+  const closing = forwardRef ? '});' : '}';
+  const exportFooter = forwardRef ? `\nexport default ${component};\n` : '';
 
-  return `${header}
-${reactImport}export default function ${component}(${propsSignature}) {
-${idHook}  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} {...props}>
-      ${jsxBody}
-    </svg>
-  );
-}
-
-${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
-`;
+  return `${header}\n${reactImport}${opening}\n${idHook}  return (\n${jsxElement}\n  );\n${closing}\n\n${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};\n${exportFooter}`;
 }

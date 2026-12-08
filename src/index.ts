@@ -28,11 +28,14 @@ export {
 export {
   convertSvgBodyToJsx,
   extractSvgIds,
+  normalizeSvgCurrentColor,
   scopeRawSvgIds,
   svgBodyToJsx,
 } from './svgToJsx.js';
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconDiskStatus,
   IconFormat,
@@ -45,7 +48,9 @@ export type {
   InspectIconsResult,
   InspectIconsTotals,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
   UnusedIconFile,
   WatchIconsHandle,
   WatchIconsOptions,
