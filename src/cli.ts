@@ -1,12 +1,24 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { formatSummary, generateIcons, watchIcons } from './generator.js';
+import {
+  formatInspectList,
+  formatInspectStats,
+  formatSummary,
+  generateIcons,
+  inspectIcons,
+  watchIcons,
+} from './generator.js';
 import type { IconFormat, IconifyGenOptions, RenderMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
 
 Usage:
   iconify-gen [options]
+  iconify-gen list [options]
+
+Commands:
+  (default)           Scan source files, generate missing/changed icons, and prune unused ones
+  list                List used icons grouped by set with status, import counts, and disk sizes
 
 Options:
   --src <dir>           Source directory to scan (repeatable, default: src)
@@ -20,6 +32,9 @@ Options:
   --barrel [path]       Emit a typed barrel file with icons map & IconName (default: <outDir>/index.ts|js)
   --check               Verify generated icons are up to date without writing (CI mode)
   --watch               Watch source directories and regenerate on changes
+  --stats               Show summary stats (per-set breakdown, footprint, largest icons, sync status)
+  --files               Show importing source file paths for each icon (with "list")
+  --json                Output machine-readable JSON (with "list" or "--stats")
   --quiet               Suppress summary output
   -h, --help            Show this help message
 `;
@@ -38,9 +53,10 @@ async function main(): Promise<void> {
     }
 
     if (arg === '--barrel' || arg.startsWith('--barrel=')) {
+      const next = rawArgs[i + 1];
       const raw = arg.startsWith('--barrel=')
         ? arg.slice('--barrel='.length)
-        : rawArgs[i + 1] && !rawArgs[i + 1]!.startsWith('-')
+        : next && !next.startsWith('-') && next !== 'list'
           ? rawArgs[++i]!
           : 'true';
       barrel = raw === '' || raw === 'true' ? true : raw === 'false' ? false : raw;
@@ -50,29 +66,65 @@ async function main(): Promise<void> {
     normalizedArgs.push(arg);
   }
 
-  const { values } = parseArgs({
-    args: normalizedArgs,
-    options: {
-      src: { type: 'string', multiple: true },
-      out: { type: 'string' },
-      prefix: { type: 'string' },
-      format: { type: 'string' },
-      raw: { type: 'boolean', default: false },
-      fetch: { type: 'boolean', default: false },
-      custom: { type: 'string', multiple: true },
-      include: { type: 'string', multiple: true },
-      check: { type: 'boolean', default: false },
-      watch: { type: 'boolean', default: false },
-      quiet: { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
-    strict: true,
-  });
+  let parsed;
+
+  try {
+    parsed = parseArgs({
+      args: normalizedArgs,
+      options: {
+        src: { type: 'string', multiple: true },
+        out: { type: 'string' },
+        prefix: { type: 'string' },
+        format: { type: 'string' },
+        raw: { type: 'boolean', default: false },
+        fetch: { type: 'boolean', default: false },
+        custom: { type: 'string', multiple: true },
+        include: { type: 'string', multiple: true },
+        check: { type: 'boolean', default: false },
+        watch: { type: 'boolean', default: false },
+        stats: { type: 'boolean', default: false },
+        files: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+        quiet: { type: 'boolean', default: false },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (error) {
+    console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+
+  const { values, positionals } = parsed;
 
   if (values.help) {
     console.log(HELP);
 
     return;
+  }
+
+  let command: 'list' | undefined;
+
+  if (positionals.length === 1 && positionals[0] === 'list') {
+    command = 'list';
+  } else if (positionals.length > 0) {
+    console.error(
+      `[iconify-gen] Unknown command "${positionals.join(' ')}". Run "iconify-gen --help" for usage.`,
+    );
+    process.exit(1);
+  }
+
+  const isInspectMode = command === 'list' || values.stats;
+
+  if (values.files && command !== 'list') {
+    console.error('[iconify-gen] "--files" can only be used with the "list" command.');
+    process.exit(1);
+  }
+
+  if (isInspectMode && values.watch) {
+    console.error('[iconify-gen] Cannot combine "list" or "--stats" with "--watch".');
+    process.exit(1);
   }
 
   const options: IconifyGenOptions = {};
@@ -121,6 +173,20 @@ async function main(): Promise<void> {
   if (barrel !== undefined) options.barrel = barrel;
 
   try {
+    if (isInspectMode) {
+      const result = await inspectIcons(options);
+
+      if (!values.quiet) {
+        if (values.json) console.log(JSON.stringify(result, null, 2));
+        else if (values.stats) console.log(formatInspectStats(result));
+        else console.log(formatInspectList(result, { showFiles: values.files }));
+      }
+
+      if (values.check && result.outOfSync) process.exit(1);
+
+      return;
+    }
+
     if (values.watch) {
       const handle = watchIcons({
         ...options,
@@ -146,6 +212,16 @@ async function main(): Promise<void> {
     }
 
     const result = await generateIcons({ ...options, check: values.check });
+
+    if (values.json) {
+      if (!values.quiet) console.log(JSON.stringify(result, null, 2));
+
+      if (values.check && result.outOfDate) {
+        process.exit(1);
+      }
+
+      return;
+    }
 
     if (values.check && result.outOfDate) {
       const details = [
