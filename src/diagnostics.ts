@@ -1,11 +1,15 @@
 import { relative } from 'node:path';
 import type { IconLocation } from './types.js';
 
-export function formatIconLocations(
-  locations: readonly IconLocation[] | undefined,
-  cwd: string,
+export function formatIconLocations({
+  locations,
+  cwd,
   maxDisplay = 3,
-): string {
+}: {
+  locations: readonly IconLocation[] | undefined;
+  cwd: string;
+  maxDisplay?: number;
+}): string {
   if (!locations?.length) return '';
 
   const shown = locations
@@ -17,8 +21,14 @@ export function formatIconLocations(
   return shown.join(', ');
 }
 
-export function formatImportedAtSuffix(locations: readonly IconLocation[] | undefined, cwd: string): string {
-  const formatted = formatIconLocations(locations, cwd);
+export function formatImportedAtSuffix({
+  locations,
+  cwd,
+}: {
+  locations: readonly IconLocation[] | undefined;
+  cwd: string;
+}): string {
+  const formatted = formatIconLocations({ locations, cwd });
 
   return formatted ? ` (imported at ${formatted})` : '';
 }
@@ -27,7 +37,15 @@ export function formatSuggestionsSuffix(suggestions: readonly string[]): string 
   return suggestions.length > 0 ? ` Did you mean: ${suggestions.join(', ')}?` : '';
 }
 
-export function damerauLevenshteinDistance(a: string, b: string, maxDistance: number): number {
+export function damerauLevenshteinDistance({
+  a,
+  b,
+  maxDistance,
+}: {
+  a: string;
+  b: string;
+  maxDistance: number;
+}): number {
   const lenA = a.length;
   const lenB = b.length;
 
@@ -75,7 +93,15 @@ function normalizedTokenKey(value: string): string | null {
   return tokens.length > 1 ? tokens.sort().join('-') : null;
 }
 
-export function suggestIconNames(query: string, candidates: Iterable<string>, limit = 3): string[] {
+export function suggestIconNames({
+  query,
+  candidates,
+  limit = 3,
+}: {
+  query: string;
+  candidates: Iterable<string>;
+  limit?: number;
+}): string[] {
   const normalizedQuery = query.trim().toLowerCase();
 
   if (!normalizedQuery || limit <= 0) return [];
@@ -94,7 +120,7 @@ export function suggestIconNames(query: string, candidates: Iterable<string>, li
     seen.add(candidate);
 
     const isCandPrefix = qLen >= 2 && candidate.startsWith(normalizedQuery);
-    const dist = damerauLevenshteinDistance(normalizedQuery, candidate, maxDistance);
+    const dist = damerauLevenshteinDistance({ a: normalizedQuery, b: candidate, maxDistance });
     let score = Number.POSITIVE_INFINITY;
 
     if (dist <= maxDistance && dist <= Math.floor(Math.max(qLen, candidate.length) * 0.5)) {

@@ -1199,11 +1199,11 @@ describe('async scanner & incremental syncer', () => {
 
 describe('diagnostics & fuzzy suggestions', () => {
   it('computes Damerau-Levenshtein distance including adjacent transpositions and maxDistance cutoffs', () => {
-    assert.equal(damerauLevenshteinDistance('home', 'home', 3), 0);
-    assert.equal(damerauLevenshteinDistance('hmoe', 'home', 3), 1);
-    assert.equal(damerauLevenshteinDistance('hom', 'home', 3), 1);
-    assert.equal(damerauLevenshteinDistance('home-outlin', 'home-outline', 3), 1);
-    assert.ok(damerauLevenshteinDistance('abc', 'abcdefghij', 2) > 2);
+    assert.equal(damerauLevenshteinDistance({ a: 'home', b: 'home', maxDistance: 3 }), 0);
+    assert.equal(damerauLevenshteinDistance({ a: 'hmoe', b: 'home', maxDistance: 3 }), 1);
+    assert.equal(damerauLevenshteinDistance({ a: 'hom', b: 'home', maxDistance: 3 }), 1);
+    assert.equal(damerauLevenshteinDistance({ a: 'home-outlin', b: 'home-outline', maxDistance: 3 }), 1);
+    assert.ok(damerauLevenshteinDistance({ a: 'abc', b: 'abcdefghij', maxDistance: 2 }) > 2);
   });
 
   it('ranks typos, prefix matches, and token swaps accurately and returns empty for unrelated names', () => {
@@ -1218,12 +1218,12 @@ describe('diagnostics & fuzzy suggestions', () => {
       'check',
     ];
 
-    assert.deepEqual(suggestIconNames('hom', candidates, 3), ['home', 'home-circle', 'home-outline']);
-    assert.deepEqual(suggestIconNames('hmoe', candidates, 3), ['home']);
-    assert.deepEqual(suggestIconNames('home-out', candidates, 3), ['home-outline', 'home']);
-    assert.deepEqual(suggestIconNames('left-arrow', candidates, 3), ['arrow-left']);
-    assert.deepEqual(suggestIconNames('arow-left', candidates, 3), ['arrow-left']);
-    assert.deepEqual(suggestIconNames('totally-unrelated-xyz', candidates, 3), []);
+    assert.deepEqual(suggestIconNames({ query: 'hom', candidates }), ['home', 'home-circle', 'home-outline']);
+    assert.deepEqual(suggestIconNames({ query: 'hmoe', candidates }), ['home']);
+    assert.deepEqual(suggestIconNames({ query: 'home-out', candidates }), ['home-outline', 'home']);
+    assert.deepEqual(suggestIconNames({ query: 'left-arrow', candidates }), ['arrow-left']);
+    assert.deepEqual(suggestIconNames({ query: 'arow-left', candidates }), ['arrow-left']);
+    assert.deepEqual(suggestIconNames({ query: 'totally-unrelated-xyz', candidates }), []);
   });
 
   it('formats relative file:line locations and truncates beyond maxDisplay', () => {
@@ -1236,11 +1236,11 @@ describe('diagnostics & fuzzy suggestions', () => {
       { file: resolve('/repo/src/E.tsx'), line: 12 },
     ];
 
-    assert.equal(formatIconLocations(undefined, cwd), '');
-    assert.equal(formatIconLocations([], cwd), '');
-    assert.equal(formatIconLocations(locations.slice(0, 1), cwd), 'src/A.tsx:2');
+    assert.equal(formatIconLocations({ locations: undefined, cwd }), '');
+    assert.equal(formatIconLocations({ locations: [], cwd }), '');
+    assert.equal(formatIconLocations({ locations: locations.slice(0, 1), cwd }), 'src/A.tsx:2');
     assert.equal(
-      formatIconLocations(locations, cwd, 3),
+      formatIconLocations({ locations, cwd, maxDisplay: 3 }),
       'src/A.tsx:2, src/components/B.tsx:10, src/C.tsx:4, +2 more',
     );
   });

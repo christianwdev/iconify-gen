@@ -327,10 +327,10 @@ async function loadCustomSvgIcon({
     const available = [...(dirListingCache.get(dir)?.keys() ?? [])]
       .filter(name => name.endsWith('.svg'))
       .map(name => name.slice(0, -4));
-    const locationText = formatIconLocations(ref.locations, cwd);
+    const locationText = formatIconLocations({ locations: ref.locations, cwd });
     const detail = locationText ? `expected "${expectedPath}", imported at ${locationText}` : `expected "${expectedPath}"`;
     throw new Error(
-      `Unknown custom icon "${ref.set}:${ref.name}" (${detail}).${formatSuggestionsSuffix(suggestIconNames(ref.name, available, 3))}`,
+      `Unknown custom icon "${ref.set}:${ref.name}" (${detail}).${formatSuggestionsSuffix(suggestIconNames({ query: ref.name, candidates: available }))}`,
     );
   }
 
@@ -343,7 +343,7 @@ async function loadCustomSvgIcon({
 
   if (!parsed) {
     throw new Error(
-      `Invalid SVG file "${svgPath}" for custom icon "${ref.set}:${ref.name}"${formatImportedAtSuffix(ref.locations, cwd)}.`,
+      `Invalid SVG file "${svgPath}" for custom icon "${ref.set}:${ref.name}"${formatImportedAtSuffix({ locations: ref.locations, cwd })}.`,
     );
   }
 
@@ -366,7 +366,7 @@ async function loadCustomSvgIcon({
 
   if (!data) {
     throw new Error(
-      `SVG file "${svgPath}" for custom icon "${ref.set}:${ref.name}"${formatImportedAtSuffix(ref.locations, cwd)} is missing a valid viewBox or width/height.`,
+      `SVG file "${svgPath}" for custom icon "${ref.set}:${ref.name}"${formatImportedAtSuffix({ locations: ref.locations, cwd })} is missing a valid viewBox or width/height.`,
     );
   }
 
@@ -415,7 +415,7 @@ async function fetchCollectionIcons({
     );
   }
 
-  const locationSuffix = formatImportedAtSuffix(locations, cwd);
+  const locationSuffix = formatImportedAtSuffix({ locations, cwd });
   const mergedIcons: Record<string, IconifyIcon> = {};
   const mergedAliases: NonNullable<IconifyJSON['aliases']> = {};
   const defaults: Partial<Pick<IconifyJSON, 'width' | 'height' | 'left' | 'top'>> = {};
@@ -669,7 +669,7 @@ async function generateTargetRefs({
           localCollection.aliases ? Object.keys(localCollection.aliases) : [],
         );
         throw new Error(
-          `Unknown icon "${ref.set}:${ref.name}" in "@iconify-json/${ref.set}"${formatImportedAtSuffix(ref.locations, resolved.cwd)}.${formatSuggestionsSuffix(suggestIconNames(ref.name, candidates, 3))}`,
+          `Unknown icon "${ref.set}:${ref.name}" in "@iconify-json/${ref.set}"${formatImportedAtSuffix({ locations: ref.locations, cwd: resolved.cwd })}.${formatSuggestionsSuffix(suggestIconNames({ query: ref.name, candidates }))}`,
         );
       }
 
@@ -696,7 +696,7 @@ async function generateTargetRefs({
     }
 
     throw new Error(
-      `Missing icon set "@iconify-json/${ref.set}"${formatImportedAtSuffix(ref.locations, resolved.cwd)}. Install it as a devDependency (e.g. npm i -D @iconify-json/${ref.set} or bun add -d @iconify-json/${ref.set}), or enable fetch (--fetch) to download from the Iconify API.`,
+      `Missing icon set "@iconify-json/${ref.set}"${formatImportedAtSuffix({ locations: ref.locations, cwd: resolved.cwd })}. Install it as a devDependency (e.g. npm i -D @iconify-json/${ref.set} or bun add -d @iconify-json/${ref.set}), or enable fetch (--fetch) to download from the Iconify API.`,
     );
   });
 
@@ -718,7 +718,7 @@ async function generateTargetRefs({
 
       if (!data) {
         throw new Error(
-          `Unknown icon "${ref.set}:${ref.name}" in Iconify set "${ref.set}"${formatImportedAtSuffix(ref.locations, resolved.cwd)}.`,
+          `Unknown icon "${ref.set}:${ref.name}" in Iconify set "${ref.set}"${formatImportedAtSuffix({ locations: ref.locations, cwd: resolved.cwd })}.`,
         );
       }
 

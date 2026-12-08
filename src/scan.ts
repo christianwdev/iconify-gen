@@ -96,7 +96,7 @@ export function stripJsComments(source: string): string {
   return chunkStart < len ? out + source.slice(chunkStart) : out;
 }
 
-function mergeIconRefs(target: Map<string, IconRef>, incoming: IconRef[]): void {
+function mergeIconRefs({ target, incoming }: { target: Map<string, IconRef>; incoming: IconRef[] }): void {
   for (const ref of incoming) {
     const key = `${ref.set}/${ref.name}`;
     const existing = target.get(key);
@@ -308,7 +308,7 @@ export function scanIconImports({
     const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath);
 
     if (found.length > 0) {
-      mergeIconRefs(refMap, found);
+      mergeIconRefs({ target: refMap, incoming: found });
     }
   }
 
@@ -364,7 +364,7 @@ export async function scanIconImportsWithIndexAsync({
         if (found.length === 0) continue;
 
         fileRefs.set(filePath, found);
-        mergeIconRefs(refMap, found);
+        mergeIconRefs({ target: refMap, incoming: found });
       }
     }),
   );
