@@ -6,6 +6,7 @@ export {
 export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
+  DEFAULT_HTML_HEADER,
   defineConfig,
   formatBytes,
   formatInspectList,
@@ -37,9 +38,19 @@ export type {
   PackageManager,
   TsConfigUpdateResult,
 } from './init.js';
-export { renderBarrelFile, renderDtsFile, renderIconFile, toComponentName } from './render.js';
+export {
+  getDefaultHeader,
+  getIconFileExtension,
+  ICON_FRAMEWORKS,
+  isIconFramework,
+  renderBarrelFile,
+  renderDtsFile,
+  renderIconFile,
+  toComponentName,
+} from './render.js';
 export {
   extractIconRefsFromSource,
+  extractSfcScriptContent,
   scanFileForIcons,
   scanIconImports,
   scanIconImportsAsync,
@@ -60,6 +71,7 @@ export type {
   GenerateIconsResult,
   IconDiskStatus,
   IconFormat,
+  IconFramework,
   IconifyGenOptions,
   IconLocation,
   IconRef,

@@ -1,14 +1,14 @@
 # iconify-gen
 
-Zero-plugin static Iconify component generator for React, Next.js (Turbopack & Webpack), Vite, and Bun.
+Zero-plugin static Iconify component generator for React, Preact, Solid, Vue, Svelte, Next.js (Turbopack & Webpack), Vite, and Bun.
 
-Import icons directly from `~icons/<set>/<name>` just like `unplugin-icons`, without bundler virtual modules or runtime network fetches. `iconify-gen` scans your source files, generates clean, typed static `.tsx` or `.jsx` components on disk from `@iconify-json/*`, local SVG directories, or optional one-time Iconify API fetches, auto-prunes unused icons, and verifies everything in CI.
+Import icons directly from `~icons/<set>/<name>` just like `unplugin-icons`, without bundler virtual modules or runtime network fetches. `iconify-gen` scans your source files (`.ts`, `.tsx`, `.js`, `.jsx`, `.vue`, `.svelte`), generates clean, typed static components on disk from `@iconify-json/*`, local SVG directories, or optional one-time Iconify API fetches, auto-prunes unused icons, and verifies everything in CI.
 
 ## Why?
 
 - **Works everywhere:** Next.js Turbopack, Webpack, Vite, Bun, Node, Storybook, and test runners—no bundler virtual-module hacks.
-- **Zero runtime overhead:** Plain static React components with real JSX SVG elements (no `dangerouslySetInnerHTML` by default, zero hooks for plain icons).
-- **Safe SVG ID scoping:** Icons that define `<linearGradient>`, `<clipPath>`, `<mask>`, or other SVG `id="..."` attributes automatically scope IDs and `url(#...)` / `href="#..."` / `xlinkHref="#..."` references with React's `useId()` to prevent DOM collisions—plain icons stay hook-free.
+- **Multi-framework targets:** Emit idiomatic static components for **React** (default), **Preact**, **Solid**, **Vue 3** (`.vue` SFC), and **Svelte 5** (`.svelte`) with zero runtime overhead and zero hooks for plain icons.
+- **Safe SVG ID scoping:** Icons that define `<linearGradient>`, `<clipPath>`, `<mask>`, or other SVG `id="..."` attributes automatically scope IDs and `url(#...)` / `href="#..."` / `xlink:href="#..."` references using each framework's native unique ID primitive (`useId`, `createUniqueId`, `$props.id()`)—plain icons stay hook-free.
 - **Custom local SVGs & optional API fallback:** Map local `.svg` directories via `customCollections`, or enable `fetch: true` (`--fetch`) to fetch missing icon sets once from `api.iconify.design` and stay 100% offline thereafter.
 - **Dynamic & CMS-driven icons:** Pin icons that aren't statically imported via `include` and emit an optional typed `barrel` (`icons`, `IconName`, `getIcon`) for runtime lookups.
 - **Actionable diagnostics:** Errors for typos, missing custom SVGs, or missing icon sets report the exact importing `file:line` with `"Did you mean?"` fuzzy suggestions.
@@ -94,6 +94,56 @@ export function Header() {
 ```
 
 You can also pass custom collections on the CLI with `--custom brand=./src/assets/svg`.
+
+## Framework targets (`framework`)
+
+Set `framework` in `iconify-gen.config.json`, plugin options, or via `--framework <name>`:
+
+| Framework | Output | Props typing (`format: "tsx"`) | ID scoping (only when SVG has `id="..."`) |
+| --- | --- | --- | --- |
+| `react` (default) | `.tsx` / `.jsx` | `SVGProps<SVGSVGElement>` from `'react'` | `useId()` from `'react'` |
+| `preact` | `.tsx` / `.jsx` | `JSX.SVGAttributes<SVGSVGElement>` from `'preact'` | `useId()` from `'preact/hooks'` |
+| `solid` | `.tsx` / `.jsx` | `ComponentProps<'svg'>` from `'solid-js'` | `createUniqueId()` from `'solid-js'` |
+| `vue` | `.vue` | `<script setup lang="ts">` (`<script setup>` for `jsx`) | `useId()` from `'vue'` |
+| `svelte` | `.svelte` | `SVGAttributes<SVGSVGElement>` from `'svelte/elements'` + `$props()` | `$props.id()` |
+
+### Vue 3
+
+```bash
+npx iconify-gen --framework vue
+```
+
+```vue
+<script setup lang="ts">
+import HomeIcon from '~icons/mdi/home.vue';
+</script>
+
+<template>
+  <HomeIcon class="icon" aria-hidden="true" />
+</template>
+```
+
+### Svelte 5
+
+```bash
+npx iconify-gen --framework svelte
+```
+
+```svelte
+<script lang="ts">
+import HomeIcon from '~icons/mdi/home.svelte';
+</script>
+
+<HomeIcon class="icon" aria-hidden="true" />
+```
+
+### Solid & Preact
+
+```bash
+npx iconify-gen --framework solid
+# or
+npx iconify-gen --framework preact
+```
 
 ## Ambient TypeScript declarations (`dts` / `--dts`)
 
@@ -241,6 +291,9 @@ npx iconify-gen init --dts
 # Generate and prune icons once
 npx iconify-gen
 
+# Generate for Vue, Svelte, Solid, or Preact
+npx iconify-gen --framework vue
+
 # Generate icons and ambient TypeScript declarations
 npx iconify-gen --dts
 
@@ -348,6 +401,7 @@ JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) con
   "src": "src",
   "outDir": "src/icons",
   "prefix": "~icons",
+  "framework": "react",
   "format": "tsx",
   "renderMode": "jsx",
   "dts": true,
@@ -377,8 +431,9 @@ JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) con
 | `src` | `"src"` | Source directory (or array of directories) to scan |
 | `outDir` | `"src/icons"` | Output directory for generated icon components |
 | `prefix` | `"~icons"` | Import path prefix to scan |
-| `format` | `"tsx"` | Output format (`"tsx"` with `SVGProps<SVGSVGElement>` or `"jsx"`) |
-| `renderMode` | `"jsx"` | `"jsx"` for real JSX SVG elements, or `"raw"` for `dangerouslySetInnerHTML` |
+| `framework` | `"react"` | Target framework (`"react"`, `"preact"`, `"solid"`, `"vue"`, or `"svelte"`) |
+| `format` | `"tsx"` | Output format (`"tsx"` for TypeScript or `"jsx"` for JavaScript) |
+| `renderMode` | `"jsx"` | `"jsx"` for native SVG elements, or `"raw"` for `dangerouslySetInnerHTML`/`innerHTML`/`v-html`/`{@html}` |
 | `dts` | `false` | Emit ambient `.d.ts` declarations (`true` → `<outDir>/iconify-gen.d.ts`, or a custom file path) |
 | `defaultProps` | `{}` | Default attributes emitted on `<svg>` before `{...props}` (caller props override defaults) |
 | `scale` | `1` | Scale multiplier for icon dimensions in `em` (e.g. `1.25` → `1.25em`) |

@@ -9,6 +9,7 @@ import {
   watchIcons,
 } from './generator.js';
 import { formatInitSummary, initProject } from './init.js';
+import { ICON_FRAMEWORKS, isIconFramework } from './render.js';
 import type { IconFormat, IconifyGenOptions, RenderMode, SizeMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
@@ -27,8 +28,9 @@ Options:
   --src <dir>                Source directory to scan (repeatable, default: src)
   --out <dir>                Output directory for generated icons (default: src/icons)
   --prefix <prefix>          Import prefix to match (default: ~icons)
+  --framework <name>         Target framework: react, preact, solid, vue, svelte (default: react)
   --format <tsx|jsx>         Output component format (default: tsx)
-  --raw                      Use dangerouslySetInnerHTML instead of JSX SVG elements
+  --raw                      Use raw innerHTML/v-html/@html injection instead of SVG elements
   --scale <number>           Scale factor for icon dimensions in em (default: 1)
   --size-mode <square|aspect> Dimension mode: square (1em x 1em) or aspect (preserve viewBox ratio)
   --current-color            Normalize hardcoded fill/stroke colors in custom SVGs to currentColor
@@ -188,6 +190,7 @@ async function main(): Promise<void> {
       args: normalizedArgs,
       options: {
         ...COMMON_FLAG_CONFIG,
+        framework: { type: 'string' },
         raw: { type: 'boolean', default: false },
         scale: { type: 'string' },
         'size-mode': { type: 'string' },
@@ -239,6 +242,15 @@ async function main(): Promise<void> {
   }
 
   const options = buildBaseOptions({ values, dts });
+
+  if (values.framework !== undefined) {
+    if (!isIconFramework(values.framework)) {
+      console.error(`Invalid --framework "${values.framework}". Expected one of: ${ICON_FRAMEWORKS.join(', ')}.`);
+      process.exit(1);
+    }
+
+    options.framework = values.framework;
+  }
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
 

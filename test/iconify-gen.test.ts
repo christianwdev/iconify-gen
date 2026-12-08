@@ -11,6 +11,7 @@ import {
   createIncrementalSyncer,
   damerauLevenshteinDistance,
   DEFAULT_HEADER,
+  DEFAULT_HTML_HEADER,
   defineConfig,
   detectProjectSetup,
   extractIconRefsFromSource,
@@ -31,6 +32,7 @@ import {
   renderBarrelFile,
   renderDtsFile,
   renderIconFile,
+  resolveOptions,
   resolveOptionsAsync,
   scanFileForIcons,
   scanIconImports,
@@ -67,12 +69,12 @@ function createTempProject(): string {
   return dir;
 }
 
-function assertValidTsx(source: string, fileName = 'Icon.tsx'): void {
+function assertValidTsx(source: string, fileName = 'Icon.tsx', jsx: ts.JsxEmit = ts.JsxEmit.ReactJSX): void {
   const result = ts.transpileModule(source, {
     fileName,
     reportDiagnostics: true,
     compilerOptions: {
-      jsx: ts.JsxEmit.ReactJSX,
+      jsx,
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.ESNext,
       strict: true,
@@ -3396,5 +3398,460 @@ describe('iconify-gen init', () => {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     assert.equal(existsSync(join(root, 'src', 'types', 'custom-icons.d.ts')), true);
+  });
+});
+
+describe('multi-framework targets', () => {
+  const plainBody =
+    '<path class="a" fill="currentColor" fill-rule="evenodd" stroke-width="2" style="opacity: 0.5; stroke-linecap: round" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>';
+  const gradientBody = `
+    <style>.bg{fill:url(#grad-main);}</style>
+    <defs>
+      <linearGradient id="grad-main" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#ff0000"/>
+        <stop offset="100%" stop-color="#0000ff"/>
+      </linearGradient>
+      <clipPath id="clip_0"><rect width="24" height="24"/></clipPath>
+      <path id="shape1" d="M2 2h20v20H2z"/>
+    </defs>
+    <g clip-path="url(#clip_0)">
+      <path class="bg" fill="url(#grad-main)" style="stroke: url(#grad-main); opacity: 0.9" d="M0 0h24v24H0z"/>
+      <use href="#shape1" x="1"/>
+      <use xlink:href="#shape1" x="2"/>
+    </g>
+  `;
+
+  it('renders React (default), Preact, Solid, Vue, and Svelte for both plain and gradient icons', () => {
+    const plainRef = { set: 'mdi', name: 'home' };
+    const gradRef = { set: 'brand', name: 'grad-badge' };
+
+    // 1. React (default)
+    const reactPlain = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'react',
+    });
+    assert.ok(reactPlain.startsWith(DEFAULT_HEADER));
+    assert.ok(reactPlain.includes("import type { SVGProps } from 'react';"));
+    assert.equal(reactPlain.includes('useId'), false);
+    assert.ok(reactPlain.includes('fillRule="evenodd"'));
+    assert.ok(reactPlain.includes('Home.displayName = "mdi:home";'));
+    assertValidTsx(reactPlain, 'react-home.tsx');
+
+    const reactGrad = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'react',
+    });
+    assert.ok(reactGrad.includes("import { useId, type SVGProps } from 'react';"));
+    assert.ok(reactGrad.includes('const id = useId();'));
+    assert.ok(reactGrad.includes('id={`${id}-grad-main`}'));
+    assert.ok(reactGrad.includes('fill={`url(#${id}-grad-main)`}'));
+    assertValidTsx(reactGrad, 'react-grad.tsx');
+
+    // 2. Preact
+    const preactPlain = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'preact',
+    });
+    assert.ok(preactPlain.startsWith(DEFAULT_HEADER));
+    assert.ok(preactPlain.includes("import type { JSX } from 'preact';"));
+    assert.equal(preactPlain.includes('preact/hooks'), false);
+    assert.equal(preactPlain.includes('useId'), false);
+    assert.ok(preactPlain.includes('export default function Home(props: JSX.SVGAttributes<SVGSVGElement>)'));
+    assert.ok(preactPlain.includes('className="a"'));
+    assert.ok(preactPlain.includes('fillRule="evenodd"'));
+    assertValidTsx(preactPlain, 'preact-home.tsx');
+
+    const preactGrad = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'preact',
+    });
+    assert.ok(preactGrad.includes("import type { JSX } from 'preact';"));
+    assert.ok(preactGrad.includes("import { useId } from 'preact/hooks';"));
+    assert.ok(preactGrad.includes('const id = useId();'));
+    assert.ok(preactGrad.includes('id={`${id}-grad-main`}'));
+    assert.ok(preactGrad.includes('xlinkHref={`#${id}-shape1`}'));
+    assertValidTsx(preactGrad, 'preact-grad.tsx');
+
+    const preactGradJsx = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      framework: 'preact',
+    });
+    assert.equal(preactGradJsx.includes("from 'preact'"), false);
+    assert.ok(preactGradJsx.includes("import { useId } from 'preact/hooks';"));
+    assert.ok(preactGradJsx.includes('export default function GradBadge(props)'));
+    assertValidTsx(preactGradJsx, 'preact-grad.jsx');
+
+    // 3. Solid
+    const solidPlain = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'solid',
+    });
+    assert.ok(solidPlain.startsWith(DEFAULT_HEADER));
+    assert.ok(solidPlain.includes("import type { ComponentProps } from 'solid-js';"));
+    assert.equal(solidPlain.includes('createUniqueId'), false);
+    assert.ok(solidPlain.includes("export default function Home(props: ComponentProps<'svg'>)"));
+    // Solid preserves native SVG attributes
+    assert.ok(solidPlain.includes('class="a"'));
+    assert.ok(solidPlain.includes('fill-rule="evenodd"'));
+    assert.ok(solidPlain.includes('stroke-width="2"'));
+    assert.ok(solidPlain.includes('style="opacity: 0.5; stroke-linecap: round"'));
+    assertValidTsx(solidPlain, 'solid-home.tsx', ts.JsxEmit.Preserve);
+
+    const solidGrad = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'solid',
+    });
+    assert.ok(solidGrad.includes("import { createUniqueId, type ComponentProps } from 'solid-js';"));
+    assert.ok(solidGrad.includes('const id = createUniqueId();'));
+    assert.ok(solidGrad.includes('id={`${id}-grad-main`}'));
+    assert.ok(solidGrad.includes('clip-path={`url(#${id}-clip_0)`}'));
+    assert.ok(solidGrad.includes('style={`stroke: url(#${id}-grad-main); opacity: 0.9`}'));
+    assert.ok(solidGrad.includes('xlink:href={`#${id}-shape1`}'));
+    assert.ok(solidGrad.includes('<style>{`.bg{fill:url(#${id}-grad-main);}`}</style>'));
+    assertValidTsx(solidGrad, 'solid-grad.tsx', ts.JsxEmit.Preserve);
+
+    const solidRaw = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'raw',
+      framework: 'solid',
+    });
+    assert.ok(solidRaw.includes("import { createUniqueId } from 'solid-js';"));
+    assert.ok(solidRaw.includes('innerHTML={`'));
+    assert.equal(solidRaw.includes('dangerouslySetInnerHTML'), false);
+    assertValidTsx(solidRaw, 'solid-raw.jsx', ts.JsxEmit.Preserve);
+
+    // 4. Vue
+    const vuePlain = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'vue',
+    });
+    assert.ok(vuePlain.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(vuePlain.includes('<script setup lang="ts"></script>'));
+    assert.equal(vuePlain.includes('useId'), false);
+    assert.ok(vuePlain.includes('<template>'));
+    assert.ok(vuePlain.includes('v-bind="$attrs"'));
+    assert.ok(vuePlain.includes('fill-rule="evenodd"'));
+    assert.ok(vuePlain.includes('style="opacity: 0.5; stroke-linecap: round"'));
+
+    const vuePlainJsx = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      framework: 'vue',
+    });
+    assert.ok(vuePlainJsx.includes('<script setup></script>'));
+    assert.equal(vuePlainJsx.includes('lang="ts"'), false);
+
+    const vueGrad = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'vue',
+    });
+    assert.ok(vueGrad.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(vueGrad.includes('<script setup lang="ts">'));
+    assert.ok(vueGrad.includes("import { useId } from 'vue';"));
+    assert.ok(vueGrad.includes('const id = useId();'));
+    assert.ok(vueGrad.includes(':id="`${id}-grad-main`"'));
+    assert.ok(vueGrad.includes(':clip-path="`url(#${id}-clip_0)`"'));
+    assert.ok(vueGrad.includes(':fill="`url(#${id}-grad-main)`"'));
+    assert.ok(vueGrad.includes(':style="`stroke: url(#${id}-grad-main); opacity: 0.9`"'));
+    assert.ok(vueGrad.includes(':href="`#${id}-shape1`"'));
+    assert.ok(vueGrad.includes(':xlink:href="`#${id}-shape1`"'));
+    assert.ok(vueGrad.includes('<component :is="\'style\'">{{ `.bg{fill:url(#${id}-grad-main);}` }}</component>'));
+
+    const vueRaw = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'raw',
+      framework: 'vue',
+    });
+    assert.ok(vueRaw.includes("import { useId } from 'vue';"));
+    assert.ok(vueRaw.includes('const html = `'));
+    assert.ok(vueRaw.includes('v-html="html"'));
+
+    // 5. Svelte
+    const sveltePlain = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'svelte',
+    });
+    assert.ok(sveltePlain.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(sveltePlain.includes('<script lang="ts">'));
+    assert.ok(sveltePlain.includes("import type { SVGAttributes } from 'svelte/elements';"));
+    assert.ok(sveltePlain.includes('let props: SVGAttributes<SVGSVGElement> = $props();'));
+    assert.equal(sveltePlain.includes('$props.id()'), false);
+    assert.ok(sveltePlain.includes('{...props}>'));
+    assert.ok(sveltePlain.includes('fill-rule="evenodd"'));
+
+    const sveltePlainJsx = renderIconFile({
+      ref: plainRef,
+      body: plainBody,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      framework: 'svelte',
+    });
+    assert.ok(sveltePlainJsx.includes('<script>\nlet props = $props();'));
+    assert.equal(sveltePlainJsx.includes('SVGAttributes'), false);
+    assert.equal(sveltePlainJsx.includes('$props.id()'), false);
+
+    const svelteGrad = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      framework: 'svelte',
+    });
+    assert.ok(svelteGrad.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(svelteGrad.includes("import type { SVGAttributes } from 'svelte/elements';"));
+    assert.ok(svelteGrad.includes('let props: SVGAttributes<SVGSVGElement> = $props();'));
+    assert.ok(svelteGrad.includes('const id = $props.id();'));
+    assert.ok(svelteGrad.includes('id={`${id}-grad-main`}'));
+    assert.ok(svelteGrad.includes('clip-path={`url(#${id}-clip_0)`}'));
+    assert.ok(svelteGrad.includes('fill={`url(#${id}-grad-main)`}'));
+    assert.ok(svelteGrad.includes('style={`stroke: url(#${id}-grad-main); opacity: 0.9`}'));
+    assert.ok(svelteGrad.includes('href={`#${id}-shape1`}'));
+    assert.ok(svelteGrad.includes('xlink:href={`#${id}-shape1`}'));
+    assert.ok(svelteGrad.includes('{@html `<style>.bg{fill:url(#${id}-grad-main);}</style>`}'));
+
+    const svelteRaw = renderIconFile({
+      ref: gradRef,
+      body: gradientBody,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'raw',
+      framework: 'svelte',
+    });
+    assert.ok(svelteRaw.includes('const id = $props.id();'));
+    assert.ok(svelteRaw.includes('const html = `'));
+    assert.ok(svelteRaw.includes('{@html html}'));
+  });
+
+  it('scans .vue and .svelte SFC script blocks while ignoring HTML comments, JS comments, and template text', async () => {
+    const root = createTempProject();
+
+    writeFileSync(
+      join(root, 'src', 'App.vue'),
+      `<!-- <script setup lang="ts">import CommentedScript from '~icons/mdi/close';</script> -->
+<script lang="ts">
+export { default as StarIcon } from '~icons/mdi/star.vue';
+</script>
+<script setup lang="ts" generic="T extends Record<string, any>">
+// import LineCommented from '~icons/mdi/delete';
+/* import BlockCommented from '~icons/mdi/export'; */
+import HomeIcon from '~icons/mdi/home.vue';
+const lazy = () => import('~icons/mdi/bell');
+</script>
+<template>
+  <pre>import NotAScript from '~icons/mdi/alert';</pre>
+  <HomeIcon />
+</template>
+`,
+    );
+
+    writeFileSync(
+      join(root, 'src', 'Widget.svelte'),
+      `<!-- <script>import IgnoredHtml from '~icons/mdi/cancel';</script> -->
+<script src="./external.js" />
+<script module lang="ts">
+import CheckIcon from '~icons/mdi/check.svelte';
+</script>
+<script lang="ts">
+// import IgnoredLine from '~icons/mdi/minus';
+import AccountIcon from '~icons/mdi/account';
+</script>
+<p>import NotInScript from '~icons/mdi/plus';</p>
+<AccountIcon />
+`,
+    );
+
+    const opts = {
+      srcDirs: [join(root, 'src')],
+      outDir: join(root, 'src', 'icons'),
+      prefix: '~icons',
+      ignore: new Set(['node_modules']),
+    };
+
+    const expected = [
+      { set: 'mdi', name: 'account' },
+      { set: 'mdi', name: 'bell' },
+      { set: 'mdi', name: 'check' },
+      { set: 'mdi', name: 'home' },
+      { set: 'mdi', name: 'star' },
+    ];
+
+    assert.deepEqual(
+      scanIconImports(opts).map(({ set, name }) => ({ set, name })),
+      expected,
+    );
+    assert.deepEqual(
+      (await scanIconImportsAsync(opts)).map(({ set, name }) => ({ set, name })),
+      expected,
+    );
+  });
+
+  it('generates and prunes .vue and .svelte icon files while preserving custom files and handling framework switches', async () => {
+    const root = createTempProject();
+    const vueFile = join(root, 'src', 'App.vue');
+    const customVue = join(root, 'src', 'icons', 'custom.vue');
+
+    mkdirSync(join(root, 'src', 'icons'), { recursive: true });
+    writeFileSync(customVue, '<template><svg /></template>\n');
+
+    writeFileSync(
+      join(root, 'iconify-gen.config.json'),
+      JSON.stringify({ framework: 'vue' }),
+    );
+    writeFileSync(
+      vueFile,
+      `<script setup lang="ts">
+import Home from '~icons/mdi/home.vue';
+import Check from '~icons/mdi/check.vue';
+</script>
+<template><Home /><Check /></template>
+`,
+    );
+
+    const resolvedVue = resolveOptions({ cwd: root });
+    assert.equal(resolvedVue.framework, 'vue');
+    assert.equal(resolvedVue.header, DEFAULT_HTML_HEADER);
+
+    const first = await generateIcons({ cwd: root });
+    assert.equal(first.written, 2);
+    assert.equal(first.pruned, 0);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.vue')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.vue')), true);
+
+    const homeVue = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.vue'), 'utf8');
+    assert.ok(homeVue.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(homeVue.includes('<script setup lang="ts"></script>'));
+    assert.ok(homeVue.includes('v-bind="$attrs"'));
+
+    // Incremental sync on .vue file edits prunes removed .vue icon
+    const syncer = createIncrementalSyncer({ cwd: root });
+    const full = await syncer.fullSync();
+    assert.equal(full.written, 0);
+    assert.equal(full.unchanged, 2);
+
+    writeFileSync(
+      vueFile,
+      `<script setup lang="ts">
+import Home from '~icons/mdi/home.vue';
+</script>
+<template><Home /></template>
+`,
+    );
+    const inc = await syncer.syncPaths([vueFile]);
+    assert.equal(inc.pruned, 1);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.vue')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.vue')), true);
+    assert.equal(existsSync(customVue), true);
+
+    // Switching target from vue to svelte generates .svelte and prunes old .vue generated icon
+    writeFileSync(
+      join(root, 'src', 'Page.svelte'),
+      `<script lang="ts">
+import Bell from '~icons/mdi/bell.svelte';
+</script>
+<Bell />
+`,
+    );
+    rmSync(vueFile);
+
+    const customSvelte = join(root, 'src', 'icons', 'manual.svelte');
+    writeFileSync(customSvelte, '<svg></svg>\n');
+
+    const switched = await generateIcons({ cwd: root, framework: 'svelte' });
+    assert.equal(switched.written, 1);
+    assert.equal(switched.pruned, 1); // old home.vue pruned
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.vue')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.svelte')), true);
+    assert.equal(existsSync(customVue), true);
+    assert.equal(existsSync(customSvelte), true);
+
+    const bellSvelte = readFileSync(join(root, 'src', 'icons', 'mdi', 'bell.svelte'), 'utf8');
+    assert.ok(bellSvelte.startsWith(DEFAULT_HTML_HEADER));
+    assert.ok(bellSvelte.includes("import type { SVGAttributes } from 'svelte/elements';"));
+    assert.ok(bellSvelte.includes('let props: SVGAttributes<SVGSVGElement> = $props();'));
+
+    // Switching from svelte to solid prunes old .svelte generated icon (HTML header recognized)
+    const toSolid = await generateIcons({ cwd: root, framework: 'solid' });
+    assert.equal(toSolid.written, 1);
+    assert.equal(toSolid.pruned, 1);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.svelte')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), true);
+    assert.equal(existsSync(customSvelte), true);
+  });
+
+  it('CLI supports --framework flag and rejects invalid framework names', () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.ok(help.includes('--framework'));
+
+    const root = createTempProject();
+    writeFileSync(
+      join(root, 'src', 'App.vue'),
+      `<script setup lang="ts">\nimport Home from '~icons/mdi/home.vue';\n</script>\n`,
+    );
+
+    const output = execFileSync(process.execPath, [cliPath, '--framework', 'vue'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.ok(output.includes('1 written'));
+    assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.vue')), true);
+
+    assert.throws(
+      () => execFileSync(process.execPath, [cliPath, '--framework', 'angular'], { cwd: root, stdio: 'pipe' }),
+      /status 1|Command failed/i,
+    );
   });
 });

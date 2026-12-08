@@ -3,7 +3,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IconLocation, IconRef } from './types.js';
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '.vue', '.svelte']);
+const SFC_EXTENSIONS = new Set(['.vue', '.svelte']);
+const SFC_SCRIPT_OR_COMMENT_REGEX =
+  /<!--[\s\S]*?-->|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/>|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>([\s\S]*?)<\/script>/gi;
 const READ_CONCURRENCY = 64;
 
 function escapeRegExp(value: string): string {
@@ -12,19 +15,36 @@ function escapeRegExp(value: string): string {
 
 const DTS_EXTENSION_RE = /\.d\.[cm]?ts$/i;
 
+function hasExtension({ fileName, extensions }: { fileName: string; extensions: Set<string> }): boolean {
+  const dot = fileName.lastIndexOf('.');
+
+  return dot !== -1 && extensions.has(fileName.slice(dot).toLowerCase());
+}
+
 export function hasSourceExtension(fileName: string): boolean {
   if (DTS_EXTENSION_RE.test(fileName)) return false;
 
-  const dot = fileName.lastIndexOf('.');
+  return hasExtension({ fileName, extensions: SOURCE_EXTENSIONS });
+}
 
-  return dot !== -1 && SOURCE_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+export function extractSfcScriptContent(source: string): string {
+  SFC_SCRIPT_OR_COMMENT_REGEX.lastIndex = 0;
+
+  let content = '';
+  let match: RegExpExecArray | null;
+
+  while ((match = SFC_SCRIPT_OR_COMMENT_REGEX.exec(source))) {
+    if (match[1]) content += content ? `\n${match[1]}` : match[1];
+  }
+
+  return content;
 }
 
 export function buildImportPattern(prefix: string): RegExp {
   const escapedPrefix = escapeRegExp(prefix.replace(/\/+$/, ''));
 
   return new RegExp(
-    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.[jt]sx?)?['"]`,
+    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.(?:[jt]sx?|vue|svelte))?['"]`,
     'gi',
   );
 }
@@ -135,7 +155,6 @@ function finalizeIconRefs(refMap: Map<string, IconRef>): IconRef[] {
 
   return refs;
 }
-
 export function extractIconRefsFromSource(
   raw: string,
   prefix: string,
@@ -144,7 +163,11 @@ export function extractIconRefsFromSource(
 ): IconRef[] {
   if (!raw.includes(prefix)) return [];
 
-  const clean = stripJsComments(raw);
+  const source = filePath && hasExtension({ fileName: filePath, extensions: SFC_EXTENSIONS }) ? extractSfcScriptContent(raw) : raw;
+
+  if (!source.includes(prefix)) return [];
+
+  const clean = stripJsComments(source);
   const regex = pattern ?? buildImportPattern(prefix);
   regex.lastIndex = 0;
 

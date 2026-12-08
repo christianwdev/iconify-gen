@@ -1,5 +1,7 @@
 export type IconFormat = 'tsx' | 'jsx';
 
+export type IconFramework = 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
+
 export type RenderMode = 'jsx' | 'raw';
 
 export type IconSource = 'local' | 'fetch' | 'custom';
@@ -47,6 +49,7 @@ export type IconifyGenOptions = {
   outDir?: string;
   prefix?: string;
   format?: IconFormat;
+  framework?: IconFramework;
   renderMode?: RenderMode;
   check?: boolean;
   fetch?: boolean;
@@ -70,6 +73,7 @@ export type ResolvedIconifyGenOptions = {
   outDir: string;
   prefix: string;
   format: IconFormat;
+  framework: IconFramework;
   renderMode: RenderMode;
   check: boolean;
   fetch: boolean;
