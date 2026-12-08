@@ -69,11 +69,11 @@ function buildReactImport({
   hasIds: boolean;
   forwardRef: boolean;
 }): string {
-  const specifiers = [
-    ...(forwardRef ? ['forwardRef'] : []),
-    ...(hasIds ? ['useId'] : []),
-    ...(format === 'tsx' ? ['type SVGProps'] : []),
-  ];
+  const specifiers: string[] = [];
+
+  if (forwardRef) specifiers.push('forwardRef');
+  if (hasIds) specifiers.push('useId');
+  if (format === 'tsx') specifiers.push('type SVGProps');
 
   if (specifiers.length === 0) return '';
 
@@ -122,17 +122,21 @@ export function renderIconFile({
   forwardRef?: boolean;
 }): string {
   const component = toComponentName(ref.name);
-  const svgAttrs = [
-    ...Object.entries<string | number | boolean>({
-      xmlns: 'http://www.w3.org/2000/svg',
-      width,
-      height,
-      viewBox,
-      ...defaultProps,
-    }).map(([name, value]) => formatSvgProp({ name, value })),
-    '{...props}',
-    ...(forwardRef ? ['ref={ref}'] : []),
-  ];
+  const svgAttrs: string[] = [];
+  const mergedProps: DefaultSvgProps = {
+    xmlns: 'http://www.w3.org/2000/svg',
+    width,
+    height,
+    viewBox,
+    ...defaultProps,
+  };
+
+  for (const [name, value] of Object.entries(mergedProps)) {
+    svgAttrs.push(formatSvgProp({ name, value }));
+  }
+
+  svgAttrs.push('{...props}');
+  if (forwardRef) svgAttrs.push('ref={ref}');
 
   let hasIds: boolean;
   let jsxElement: string;
@@ -140,8 +144,8 @@ export function renderIconFile({
   if (renderMode === 'raw') {
     const raw = scopeRawSvgIds(body);
     hasIds = raw.hasIds;
-    const rawAttrs = [...svgAttrs, `dangerouslySetInnerHTML={{ __html: ${raw.htmlExpr} }}`];
-    jsxElement = `    <svg\n${rawAttrs.map(attr => `      ${attr}`).join('\n')}\n    />`;
+    svgAttrs.push(`dangerouslySetInnerHTML={{ __html: ${raw.htmlExpr} }}`);
+    jsxElement = `    <svg\n      ${svgAttrs.join('\n      ')}\n    />`;
   } else {
     const converted = convertSvgBodyToJsx(body);
     hasIds = converted.hasIds;

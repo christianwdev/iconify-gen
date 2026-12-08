@@ -1125,11 +1125,12 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 }
 
 function collectWatchDirs(resolved: ResolvedIconifyGenOptions): string[] {
-  const candidates = [
-    ...resolved.srcDirs,
-    ...Object.values(resolved.customCollections).map(collection => collection.dir),
-  ];
-  const unique = [...new Set(candidates.map(dir => resolve(dir)))];
+  const uniqueSet = new Set<string>();
+
+  for (const dir of resolved.srcDirs) uniqueSet.add(resolve(dir));
+  for (const collection of Object.values(resolved.customCollections)) uniqueSet.add(resolve(collection.dir));
+
+  const unique = [...uniqueSet];
 
   // Avoid adding a subdirectory if one of its parent directories is already watched recursively.
   return unique.filter(dir => !unique.some(other => other !== dir && dir.startsWith(`${other}${sep}`)));
