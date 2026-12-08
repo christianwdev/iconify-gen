@@ -24,8 +24,21 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
   const { log = true, ...genOptions } = options;
   const syncer = createIncrementalSyncer(genOptions);
   const pendingPaths = new Set<string>();
+  const watchedCustomDirs = new Set<string>();
+  let activeServer: MinimalViteServer | null = null;
   let inFlight: Promise<void> | null = null;
   let forceFull = false;
+
+  const syncWatchedCustomDirs = () => {
+    if (!activeServer?.watcher.add) return;
+    const newDirs: string[] = [];
+    for (const { dir } of Object.values(syncer.getResolvedOptions().customCollections)) {
+      if (watchedCustomDirs.has(dir)) continue;
+      watchedCustomDirs.add(dir);
+      newDirs.push(dir);
+    }
+    if (newDirs.length > 0) activeServer.watcher.add(newDirs);
+  };
 
   const flush = async (): Promise<void> => {
     if (inFlight) return inFlight;
@@ -35,6 +48,8 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
         const result = forceFull
           ? ((forceFull = false), pendingPaths.clear(), await syncer.fullSync())
           : await syncer.syncPaths(Array.from(pendingPaths, p => (pendingPaths.delete(p), p)));
+
+        syncWatchedCustomDirs();
 
         if (log && result.outOfDate) {
           console.log(`[iconify-gen] ${formatSummary(result)}`);
@@ -57,12 +72,8 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
       await flush();
     },
     configureServer(server) {
-      const resolved = syncer.getResolvedOptions();
-      const customDirs = Object.values(resolved.customCollections);
-
-      if (customDirs.length > 0) {
-        server.watcher.add?.(customDirs);
-      }
+      activeServer = server;
+      syncWatchedCustomDirs();
 
       const onFileEvent = (changedFile: string) => {
         const abs = resolve(changedFile);
