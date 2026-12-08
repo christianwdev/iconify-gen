@@ -6,8 +6,12 @@ export {
 export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
+  formatBytes,
+  formatInspectList,
+  formatInspectStats,
   formatSummary,
   generateIcons,
+  inspectIcons,
   loadConfig,
   resolveOptions,
   watchIcons,
@@ -30,12 +34,19 @@ export {
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
   GenerateIconsResult,
+  IconDiskStatus,
   IconFormat,
   IconifyGenOptions,
   IconLocation,
   IconRef,
+  IconSetStats,
+  IconSourceType,
+  InspectedIcon,
+  InspectIconsResult,
+  InspectIconsTotals,
   RenderMode,
   ResolvedIconifyGenOptions,
+  UnusedIconFile,
   WatchIconsHandle,
   WatchIconsOptions,
 } from './types.js';
