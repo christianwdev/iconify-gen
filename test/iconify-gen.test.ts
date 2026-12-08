@@ -19,6 +19,17 @@ import { iconifyGen } from '../src/vite.js';
 
 const tempDirs: string[] = [];
 const originalFetch = globalThis.fetch;
+const NEXT_WATCHER_KEY = Symbol.for('iconify-gen.next.watcher');
+
+type GlobalWithNextWatcher = typeof globalThis & {
+  [NEXT_WATCHER_KEY]?: { close: () => void };
+};
+
+function clearNextWatcher(): void {
+  const globalRef = globalThis as GlobalWithNextWatcher;
+  globalRef[NEXT_WATCHER_KEY]?.close();
+  delete globalRef[NEXT_WATCHER_KEY];
+}
 
 function createTempProject(): string {
   const dir = mkdtempSync(join(tmpdir(), 'iconify-gen-test-'));
@@ -49,6 +60,7 @@ function assertValidTsx(source: string, fileName = 'Icon.tsx'): void {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  clearNextWatcher();
 
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -716,6 +728,131 @@ describe('framework integrations & CLI', () => {
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'mark.tsx')), true);
     assert.equal(existsSync(join(root, 'src', 'icons', 'lucide', 'sun.tsx')), true);
+  });
+
+  it('Next.js wrapper accepts typed NextConfig interfaces without index signatures and preserves return types', async () => {
+    interface StrictNextConfig {
+      reactStrictMode?: boolean;
+      images?: { unoptimized?: boolean };
+    }
+
+    const root = createTempProject();
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+    const typedConfig: StrictNextConfig = {
+      reactStrictMode: true,
+      images: { unoptimized: true },
+    };
+
+    const wrappedObj = withIconifyGen(typedConfig, { cwd: root, watchInDev: false, log: false });
+    const resolvedObj: StrictNextConfig = await wrappedObj('phase-production-build', {});
+    assert.deepEqual(resolvedObj, typedConfig);
+
+    const wrappedFn = withIconifyGen(async () => typedConfig, { cwd: root, watchInDev: false, log: false });
+    const resolvedFn: StrictNextConfig = await wrappedFn('phase-production-build', {});
+    assert.deepEqual(resolvedFn, typedConfig);
+  });
+
+  it('Next.js wrapper only starts watcher in phase-development-server and skips next typegen and phase-production-server', async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalArgv = [...process.argv];
+    const globalRef = globalThis as GlobalWithNextWatcher;
+
+    try {
+      // 1. phase-development-server runs sync and starts watcher when watchInDev is true
+      {
+        const root = createTempProject();
+        writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+        const wrapped = withIconifyGen({ reactStrictMode: true }, { cwd: root, watchInDev: true, log: false });
+
+        await wrapped('phase-development-server', {});
+
+        assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+        assert.ok(globalRef[NEXT_WATCHER_KEY], 'Expected watcher to start in phase-development-server');
+        clearNextWatcher();
+      }
+
+      // 2. Non-dev phase does NOT start watcher even when NODE_ENV=development
+      {
+        const root = createTempProject();
+        writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+        process.env.NODE_ENV = 'development';
+        const wrapped = withIconifyGen({ reactStrictMode: true }, { cwd: root, watchInDev: true, log: false });
+
+        await wrapped('phase-production-build', {});
+
+        assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+        assert.equal(globalRef[NEXT_WATCHER_KEY], undefined);
+      }
+
+      // 3. next typegen does NOT mutate icons or start watcher (even with NODE_ENV=development & dev phase)
+      {
+        const root = createTempProject();
+        writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+        process.env.NODE_ENV = 'development';
+        process.argv = [...originalArgv, 'typegen'];
+        const wrapped = withIconifyGen({ reactStrictMode: true }, { cwd: root, watchInDev: true, log: false });
+
+        await wrapped('phase-development-server', {});
+        await wrapped('phase-production-build', {});
+
+        assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
+        assert.equal(globalRef[NEXT_WATCHER_KEY], undefined);
+        process.argv = [...originalArgv];
+      }
+
+      // 4. phase-production-server (next start) does NOT mutate icons or start watcher
+      {
+        const root = createTempProject();
+        writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+        process.env.NODE_ENV = 'development';
+        const wrapped = withIconifyGen({ reactStrictMode: true }, { cwd: root, watchInDev: true, log: false });
+
+        await wrapped('phase-production-server', {});
+
+        assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
+        assert.equal(globalRef[NEXT_WATCHER_KEY], undefined);
+      }
+    } finally {
+      process.argv = originalArgv;
+      if (originalNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = originalNodeEnv;
+      }
+      clearNextWatcher();
+    }
+  });
+
+  it('supports CommonJS require() for package exports (., ./vite, ./next) in Node', () => {
+    if (!existsSync(resolve(process.cwd(), 'dist', 'next.js'))) return;
+
+    const output = execFileSync(
+      'node',
+      [
+        '-e',
+        [
+          "const main = require('iconify-gen');",
+          "const vite = require('iconify-gen/vite');",
+          "const next = require('iconify-gen/next');",
+          "const direct = require('./dist/next.js');",
+          'console.log(JSON.stringify({',
+          '  generateIcons: typeof main.generateIcons,',
+          '  iconifyGen: typeof vite.iconifyGen,',
+          '  withIconifyGen: typeof next.withIconifyGen,',
+          '  directDefault: typeof direct.default,',
+          '}));',
+        ].join(' '),
+      ],
+      { cwd: process.cwd(), encoding: 'utf8' },
+    );
+
+    assert.deepEqual(JSON.parse(output.trim()), {
+      generateIcons: 'function',
+      iconifyGen: 'function',
+      withIconifyGen: 'function',
+      directDefault: 'function',
+    });
   });
 
   it('CLI supports --custom and --help flags', () => {
