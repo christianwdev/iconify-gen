@@ -795,10 +795,13 @@ async function pruneFilePaths({
   return filePaths.length;
 }
 
-async function syncBarrelFile(
-  refs: readonly IconRef[],
-  resolved: ResolvedIconifyGenOptions,
-): Promise<BarrelStatus | undefined> {
+async function syncBarrelFile({
+  refs,
+  resolved,
+}: {
+  refs: readonly IconRef[];
+  resolved: ResolvedIconifyGenOptions;
+}): Promise<BarrelStatus | undefined> {
   if (!resolved.barrel) return undefined;
 
   const barrelPath = resolved.barrel;
@@ -853,7 +856,7 @@ export async function generateIcons(options: IconifyGenOptions = {}): Promise<Ge
     keepPaths,
   });
   const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
-  const barrel = await syncBarrelFile(refs, resolved);
+  const barrel = await syncBarrelFile({ refs, resolved });
 
   return {
     written,
@@ -937,7 +940,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       keepPaths,
     });
     const pruned = await pruneFilePaths({ filePaths: unusedFiles, resolved });
-    const barrel = await syncBarrelFile(refs, resolved);
+    const barrel = await syncBarrelFile({ refs, resolved });
 
     fileToIcons.clear();
     iconRefCount.clear();
@@ -1139,7 +1142,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       const sortedIcons = getSortedIcons();
       const barrel =
         addedKeys.size > 0 || removedKeys.size > 0
-          ? await syncBarrelFile(sortedIcons, resolved)
+          ? await syncBarrelFile({ refs: sortedIcons, resolved })
           : resolved.barrel
             ? ('unchanged' as const)
             : undefined;
