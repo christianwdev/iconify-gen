@@ -100,9 +100,16 @@ export function parseJsonc(text: string): unknown {
 
   if (!tokens) throw new SyntaxError('Invalid JSONC syntax');
 
-  const parts = tokens
-    .filter((tok, i) => !(tok.type === ',' && (tokens[i + 1]?.type === '}' || tokens[i + 1]?.type === ']')))
-    .map(tok => text.slice(tok.start, tok.end));
+  const parts: string[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    const nextType = tokens[i + 1]?.type;
+
+    if (tok.type === ',' && (nextType === '}' || nextType === ']')) continue;
+
+    parts.push(text.slice(tok.start, tok.end));
+  }
 
   return JSON.parse(parts.join(' '));
 }
@@ -257,6 +264,7 @@ export function detectProjectSetup(cwd: string = process.cwd()): DetectedProject
   const hasTsConfig = existsSync(join(absCwd, TSCONFIG_FILE_NAME));
   const hasJsConfig = existsSync(join(absCwd, 'jsconfig.json'));
   const allDeps = new Set<string>();
+  const iconPackages: string[] = [];
 
   if (hasPackageJson) {
     try {
@@ -266,13 +274,23 @@ export function detectProjectSetup(cwd: string = process.cwd()): DetectedProject
         for (const field of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
           const record = raw[field];
 
-          if (isObjectRecord(record)) Object.keys(record).forEach(dep => allDeps.add(dep));
+          if (isObjectRecord(record)) {
+            for (const dep in record) {
+              if (!allDeps.has(dep) && dep.startsWith('@iconify-json/')) {
+                iconPackages.push(dep);
+              }
+
+              allDeps.add(dep);
+            }
+          }
         }
       }
     } catch {
       // Ignore malformed package.json during detection
     }
   }
+
+  iconPackages.sort();
 
   const hasNext = allDeps.has('next') || CONFIG_EXTS.some(ext => existsSync(join(absCwd, `next.config.${ext}`)));
   const hasVite = allDeps.has('vite') || CONFIG_EXTS.some(ext => existsSync(join(absCwd, `vite.config.${ext}`)));
@@ -285,7 +303,7 @@ export function detectProjectSetup(cwd: string = process.cwd()): DetectedProject
     hasTsConfig,
     hasJsConfig,
     hasTypeScript: hasTsConfig || allDeps.has('typescript'),
-    iconPackages: [...allDeps].filter(dep => dep.startsWith('@iconify-json/')).sort(),
+    iconPackages,
     defaultSrc: !existsSync(join(absCwd, 'src')) && hasNext && existsSync(join(absCwd, 'app')) ? 'app' : 'src',
   };
 }
