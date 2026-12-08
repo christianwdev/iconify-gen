@@ -37,7 +37,7 @@ async function startNextSync(phase: string, options: NextIconifyGenOptions): Pro
 
   const result = await generateIcons({ ...genOptions, check: false });
 
-  if (log && (result.written > 0 || result.pruned > 0 || result.dtsWritten)) {
+  if (log && result.outOfDate) {
     console.log(`[iconify-gen] ${formatSummary(result)}`);
   }
 
@@ -50,7 +50,7 @@ async function startNextSync(phase: string, options: NextIconifyGenOptions): Pro
   globalRef[WATCHER_KEY] = watchIcons({
     ...genOptions,
     onSync: nextResult => {
-      if (log && (nextResult.written > 0 || nextResult.pruned > 0 || nextResult.dtsWritten)) {
+      if (log && nextResult.outOfDate) {
         console.log(`[iconify-gen] ${formatSummary(nextResult)}`);
       }
     },

@@ -1,6 +1,12 @@
 export {
+  damerauLevenshteinDistance,
+  formatIconLocations,
+  suggestIconNames,
+} from './diagnostics.js';
+export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
+  defineConfig,
   formatBytes,
   formatInspectList,
   formatInspectStats,
@@ -8,7 +14,10 @@ export {
   generateIcons,
   inspectIcons,
   loadConfig,
+  loadConfigAsync,
+  parseIconRef,
   resolveOptions,
+  resolveOptionsAsync,
   watchIcons,
 } from './generator.js';
 export type { IncrementalIconSyncer } from './generator.js';
@@ -28,7 +37,7 @@ export type {
   PackageManager,
   TsConfigUpdateResult,
 } from './init.js';
-export { renderDtsFile, renderIconFile, toComponentName } from './render.js';
+export { renderBarrelFile, renderDtsFile, renderIconFile, toComponentName } from './render.js';
 export {
   extractIconRefsFromSource,
   scanFileForIcons,
@@ -39,23 +48,33 @@ export {
 export {
   convertSvgBodyToJsx,
   extractSvgIds,
+  normalizeSvgCurrentColor,
   scopeRawSvgIds,
   svgBodyToJsx,
 } from './svgToJsx.js';
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
+  BarrelStatus,
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconDiskStatus,
   IconFormat,
   IconifyGenOptions,
+  IconLocation,
   IconRef,
   IconSetStats,
+  IconSource,
   IconSourceType,
   InspectedIcon,
   InspectIconsResult,
   InspectIconsTotals,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
+  SvgTransform,
+  SvgTransformContext,
   UnusedIconFile,
   WatchIconsHandle,
   WatchIconsOptions,

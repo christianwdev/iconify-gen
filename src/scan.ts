@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { IconRef } from './types.js';
+import type { IconLocation, IconRef } from './types.js';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
 const READ_CONCURRENCY = 64;
@@ -98,16 +98,61 @@ export function stripJsComments(source: string): string {
   return chunkStart < len ? out + source.slice(chunkStart) : out;
 }
 
-export function extractIconRefsFromSource(raw: string, prefix: string, pattern?: RegExp): IconRef[] {
+function mergeIconRefs({ target, incoming }: { target: Map<string, IconRef>; incoming: IconRef[] }): void {
+  for (const ref of incoming) {
+    const key = `${ref.set}/${ref.name}`;
+    const existing = target.get(key);
+
+    if (!existing) {
+      target.set(key, ref.locations ? { ...ref, locations: [...ref.locations] } : { set: ref.set, name: ref.name });
+    } else if (ref.locations?.length) {
+      (existing.locations ??= []).push(...ref.locations);
+    }
+  }
+}
+
+function finalizeIconRefs(refMap: Map<string, IconRef>): IconRef[] {
+  const refs = [...refMap.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+
+  for (const ref of refs) {
+    if (!ref.locations || ref.locations.length <= 1) continue;
+
+    ref.locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+
+    let write = 1;
+
+    for (let i = 1; i < ref.locations.length; i += 1) {
+      const loc = ref.locations[i];
+      const prev = ref.locations[write - 1];
+
+      if (loc && (!prev || prev.file !== loc.file || prev.line !== loc.line)) {
+        ref.locations[write++] = loc;
+      }
+    }
+
+    ref.locations.length = write;
+  }
+
+  return refs;
+}
+
+export function extractIconRefsFromSource(
+  raw: string,
+  prefix: string,
+  pattern?: RegExp,
+  filePath?: string,
+): IconRef[] {
   if (!raw.includes(prefix)) return [];
 
   const clean = stripJsComments(raw);
   const regex = pattern ?? buildImportPattern(prefix);
   regex.lastIndex = 0;
 
-  const seen = new Set<string>();
+  const seen = new Map<string, IconRef>();
   const refs: IconRef[] = [];
   let match: RegExpExecArray | null;
+  let line = 1;
+  let lineCursor = 0;
 
   while ((match = regex.exec(clean))) {
     const set = match[1]?.toLowerCase();
@@ -115,12 +160,34 @@ export function extractIconRefsFromSource(raw: string, prefix: string, pattern?:
 
     if (!set || !name) continue;
 
+    let location: IconLocation | undefined;
+
+    if (filePath !== undefined) {
+      const targetOffset = match.index + match[0].length - 1;
+
+      for (; lineCursor < targetOffset; lineCursor += 1) {
+        if (clean.charCodeAt(lineCursor) === 10) line += 1;
+      }
+
+      location = { file: filePath, line };
+    }
+
     const key = `${set}/${name}`;
+    const existing = seen.get(key);
 
-    if (seen.has(key)) continue;
+    if (existing) {
+      const last = existing.locations?.[existing.locations.length - 1];
 
-    seen.add(key);
-    refs.push({ set, name });
+      if (location && (!last || last.line !== location.line || last.file !== location.file)) {
+        (existing.locations ??= []).push(location);
+      }
+
+      continue;
+    }
+
+    const ref: IconRef = location ? { set, name, locations: [location] } : { set, name };
+    seen.set(key, ref);
+    refs.push(ref);
   }
 
   return refs;
@@ -142,18 +209,20 @@ export async function scanFileForIcons({
 
   if (!buf.includes(needle)) return [];
 
-  return extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+  return extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, resolve(filePath));
 }
 
 function collectSourceFilesSync({
   dir,
   outDirAbs,
   ignore,
+  excludeFiles,
   results,
 }: {
   dir: string;
   outDirAbs: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
   results: string[];
 }): void {
   if (!existsSync(dir)) return;
@@ -168,11 +237,11 @@ function collectSourceFilesSync({
     const fullPath = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      collectSourceFilesSync({ dir: fullPath, outDirAbs, ignore, results });
+      collectSourceFilesSync({ dir: fullPath, outDirAbs, ignore, excludeFiles, results });
       continue;
     }
 
-    if (entry.isFile() && hasSourceExtension(entry.name)) {
+    if (entry.isFile() && hasSourceExtension(entry.name) && !excludeFiles?.has(fullPath)) {
       results.push(fullPath);
     }
   }
@@ -182,11 +251,13 @@ async function collectSourceFilesAsync({
   dir,
   outDirAbs,
   ignore,
+  excludeFiles,
   results,
 }: {
   dir: string;
   outDirAbs: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
   results: string[];
 }): Promise<void> {
   const absDir = resolve(dir);
@@ -211,11 +282,11 @@ async function collectSourceFilesAsync({
     const fullPath = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      subdirs.push(collectSourceFilesAsync({ dir: fullPath, outDirAbs, ignore, results }));
+      subdirs.push(collectSourceFilesAsync({ dir: fullPath, outDirAbs, ignore, excludeFiles, results }));
       continue;
     }
 
-    if (entry.isFile() && hasSourceExtension(entry.name)) {
+    if (entry.isFile() && hasSourceExtension(entry.name) && !excludeFiles?.has(fullPath)) {
       results.push(fullPath);
     }
   }
@@ -228,11 +299,13 @@ export function scanIconImports({
   outDir,
   prefix,
   ignore,
+  excludeFiles,
 }: {
   srcDirs: string[];
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): IconRef[] {
   const pattern = buildImportPattern(prefix);
   const prefixBuf = Buffer.from(prefix, 'utf8');
@@ -240,30 +313,24 @@ export function scanIconImports({
   const files: string[] = [];
 
   for (const dir of srcDirs) {
-    collectSourceFilesSync({ dir, outDirAbs, ignore, results: files });
+    collectSourceFilesSync({ dir, outDirAbs, ignore, excludeFiles, results: files });
   }
 
-  const seen = new Set<string>();
-  const refs: IconRef[] = [];
+  const refMap = new Map<string, IconRef>();
 
   for (const filePath of files) {
     const buf = readFileSync(filePath);
 
     if (!buf.includes(prefixBuf)) continue;
 
-    for (const ref of extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern)) {
-      const key = `${ref.set}/${ref.name}`;
+    const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath);
 
-      if (seen.has(key)) continue;
-
-      seen.add(key);
-      refs.push(ref);
+    if (found.length > 0) {
+      mergeIconRefs({ target: refMap, incoming: found });
     }
   }
 
-  refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
-
-  return refs;
+  return finalizeIconRefs(refMap);
 }
 
 export async function scanIconImportsWithIndexAsync({
@@ -271,21 +338,24 @@ export async function scanIconImportsWithIndexAsync({
   outDir,
   prefix,
   ignore,
+  excludeFiles,
 }: {
   srcDirs: string[];
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): Promise<{ refs: IconRef[]; fileRefs: Map<string, IconRef[]> }> {
   const outDirAbs = resolve(outDir);
   const files: string[] = [];
 
-  await Promise.all(srcDirs.map(dir => collectSourceFilesAsync({ dir, outDirAbs, ignore, results: files })));
+  await Promise.all(
+    srcDirs.map(dir => collectSourceFilesAsync({ dir, outDirAbs, ignore, excludeFiles, results: files })),
+  );
 
   const prefixBuf = Buffer.from(prefix, 'utf8');
   const fileRefs = new Map<string, IconRef[]>();
-  const seen = new Set<string>();
-  const refs: IconRef[] = [];
+  const refMap = new Map<string, IconRef>();
 
   const workerCount = Math.min(READ_CONCURRENCY, files.length);
   let cursor = 0;
@@ -311,27 +381,17 @@ export async function scanIconImportsWithIndexAsync({
 
         if (!buf.includes(prefixBuf)) continue;
 
-        const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+        const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern, filePath);
 
         if (found.length === 0) continue;
 
         fileRefs.set(filePath, found);
-
-        for (const ref of found) {
-          const key = `${ref.set}/${ref.name}`;
-
-          if (seen.has(key)) continue;
-
-          seen.add(key);
-          refs.push(ref);
-        }
+        mergeIconRefs({ target: refMap, incoming: found });
       }
     }),
   );
 
-  refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
-
-  return { refs, fileRefs };
+  return { refs: finalizeIconRefs(refMap), fileRefs };
 }
 
 export async function scanIconImportsAsync(options: {
@@ -339,6 +399,7 @@ export async function scanIconImportsAsync(options: {
   outDir: string;
   prefix: string;
   ignore: Set<string>;
+  excludeFiles?: Set<string>;
 }): Promise<IconRef[]> {
   const { refs } = await scanIconImportsWithIndexAsync(options);
 
