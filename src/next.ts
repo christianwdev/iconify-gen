@@ -17,11 +17,11 @@ type GlobalWithWatcher = typeof globalThis & {
   [WATCHER_KEY]?: WatchIconsHandle;
 };
 
-function startNextSync(phase: string, options: NextIconifyGenOptions): void {
+async function startNextSync(phase: string, options: NextIconifyGenOptions): Promise<void> {
   const { watchInDev = true, log = true, ...genOptions } = options;
   const isDev = phase === NEXT_DEV_PHASE || process.env.NODE_ENV === 'development';
 
-  const result = generateIcons({ ...genOptions, check: false });
+  const result = await generateIcons({ ...genOptions, check: false });
 
   if (log && (result.written > 0 || result.pruned > 0)) {
     console.log(`[iconify-gen] ${formatSummary(result)}`);
@@ -52,7 +52,7 @@ export function withIconifyGen<T extends NextConfigObject>(
   options: NextIconifyGenOptions = {},
 ): NextConfigFn<T> {
   return async (phase, defaultConfig) => {
-    startNextSync(phase, options);
+    await startNextSync(phase, options);
 
     if (typeof nextConfig === 'function') {
       return nextConfig(phase, defaultConfig);

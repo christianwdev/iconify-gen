@@ -1,5 +1,6 @@
 const SVG_ATTR_MAP: Record<string, string> = {
   class: 'className',
+  crossorigin: 'crossOrigin',
   for: 'htmlFor',
   'xlink:href': 'xlinkHref',
   'xlink:actuate': 'xlinkActuate',
@@ -15,28 +16,28 @@ const SVG_ATTR_MAP: Record<string, string> = {
   tabindex: 'tabIndex',
 };
 
+const TAG_REGEX = /<([a-zA-Z][\w:-]*)(\s[^<>]*?)?(\s*\/?)>/g;
+const ATTR_REGEX = /\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const URL_REF_REGEX = /url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/g;
+const STYLE_TAG_REGEX = /<style(\s[^<>]*?)?>([\s\S]*?)<\/style>/gi;
+
+export type SvgToJsxOptions = {
+  scopeIds?: boolean;
+  idVar?: string;
+};
+
+export type SvgToJsxResult = {
+  jsx: string;
+  hasIds: boolean;
+  ids: string[];
+};
+
 function toCamelCase(input: string): string {
   return input.replace(/-([a-z0-9])/gi, (_, char: string) => char.toUpperCase());
 }
 
-function convertStyleAttribute(rawStyle: string): string {
-  const entries: string[] = [];
-
-  for (const declaration of rawStyle.split(';')) {
-    const colon = declaration.indexOf(':');
-
-    if (colon === -1) continue;
-
-    const rawProp = declaration.slice(0, colon).trim();
-    const rawVal = declaration.slice(colon + 1).trim();
-
-    if (!rawProp || !rawVal) continue;
-
-    const prop = rawProp.startsWith('--') ? JSON.stringify(rawProp) : toCamelCase(rawProp);
-    entries.push(`${prop}: ${JSON.stringify(rawVal)}`);
-  }
-
-  return `style={{ ${entries.join(', ')} }}`;
+function escapeTemplateLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
 }
 
 function convertSvgAttributeName(name: string): string {
@@ -55,25 +56,308 @@ function convertSvgAttributeName(name: string): string {
   return name;
 }
 
-export function svgBodyToJsx(body: string): string {
+export function extractSvgIds(body: string): string[] {
   const withoutComments = body.replace(/<!--[\s\S]*?-->/g, '');
+  const withoutStyleContent = withoutComments.replace(
+    STYLE_TAG_REGEX,
+    (_full, attrs: string | undefined) => `<style${attrs ?? ''}></style>`,
+  );
+  const ids = new Set<string>();
 
-  return withoutComments.replace(/<([a-zA-Z][\w:-]*)(\s[^<>]*?)?(\s*\/?)>/g, (_full, tag: string, rawAttrs: string | undefined, closing: string) => {
-    if (!rawAttrs) return `<${tag}${closing}>`;
+  TAG_REGEX.lastIndex = 0;
 
-    const convertedAttrs = rawAttrs.replace(
-      /\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g,
-      (_attrMatch, attrName: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
-        const value = doubleQuoted ?? singleQuoted ?? '';
+  let tagMatch: RegExpExecArray | null;
 
-        if (attrName === 'style') {
-          return ` ${convertStyleAttribute(value)}`;
+  while ((tagMatch = TAG_REGEX.exec(withoutStyleContent))) {
+    const rawAttrs = tagMatch[2];
+
+    if (!rawAttrs) continue;
+
+    ATTR_REGEX.lastIndex = 0;
+
+    let attrMatch: RegExpExecArray | null;
+
+    while ((attrMatch = ATTR_REGEX.exec(rawAttrs))) {
+      const attrName = attrMatch[1];
+      const value = attrMatch[2] ?? attrMatch[3] ?? '';
+
+      if (attrName === 'id' && value.length > 0) {
+        ids.add(value);
+      }
+    }
+  }
+
+  return [...ids];
+}
+
+function rewriteUrlRefsToTemplate(
+  value: string,
+  definedIds: Set<string>,
+  idVar: string,
+): { template: string; changed: boolean } {
+  URL_REF_REGEX.lastIndex = 0;
+
+  let changed = false;
+  let lastIndex = 0;
+  let out = '';
+  let match: RegExpExecArray | null;
+
+  while ((match = URL_REF_REGEX.exec(value))) {
+    const refId = match[2] ?? '';
+
+    if (!definedIds.has(refId)) continue;
+
+    changed = true;
+    out += escapeTemplateLiteral(value.slice(lastIndex, match.index));
+    out += `url(#\${${idVar}}-${escapeTemplateLiteral(refId)})`;
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (!changed) return { template: '', changed: false };
+
+  out += escapeTemplateLiteral(value.slice(lastIndex));
+
+  return { template: `\`${out}\``, changed: true };
+}
+
+function convertStyleAttribute(rawStyle: string, definedIds: Set<string>, idVar: string): string {
+  const entries: string[] = [];
+
+  for (const declaration of rawStyle.split(';')) {
+    const colon = declaration.indexOf(':');
+
+    if (colon === -1) continue;
+
+    const rawProp = declaration.slice(0, colon).trim();
+    const rawVal = declaration.slice(colon + 1).trim();
+
+    if (!rawProp || !rawVal) continue;
+
+    const prop = rawProp.startsWith('--') ? JSON.stringify(rawProp) : toCamelCase(rawProp);
+
+    if (definedIds.size > 0 && rawVal.includes('url(')) {
+      const rewritten = rewriteUrlRefsToTemplate(rawVal, definedIds, idVar);
+
+      if (rewritten.changed) {
+        entries.push(`${prop}: ${rewritten.template}`);
+        continue;
+      }
+    }
+
+    entries.push(`${prop}: ${JSON.stringify(rawVal)}`);
+  }
+
+  if (entries.length === 0) return '';
+
+  return ` style={{ ${entries.join(', ')} }}`;
+}
+
+function convertAttributesToJsx(rawAttrs: string, definedIds: Set<string>, idVar: string): string {
+  return rawAttrs.replace(
+    ATTR_REGEX,
+    (_attrMatch, attrName: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
+      const value = doubleQuoted ?? singleQuoted ?? '';
+
+      if (attrName === 'style') {
+        return convertStyleAttribute(value, definedIds, idVar);
+      }
+
+      const jsxAttrName = convertSvgAttributeName(attrName);
+
+      if (definedIds.size > 0) {
+        if (attrName === 'id' && definedIds.has(value)) {
+          return ` id={\`\${${idVar}}-${escapeTemplateLiteral(value)}\`}`;
         }
 
-        return ` ${convertSvgAttributeName(attrName)}=${JSON.stringify(value)}`;
-      },
-    );
+        if ((jsxAttrName === 'href' || jsxAttrName === 'xlinkHref') && value.startsWith('#')) {
+          const refId = value.slice(1);
 
-    return `<${tag}${convertedAttrs}${closing}>`;
-  });
+          if (definedIds.has(refId)) {
+            return ` ${jsxAttrName}={\`#\${${idVar}}-${escapeTemplateLiteral(refId)}\`}`;
+          }
+        }
+
+        if (value.includes('url(')) {
+          const rewritten = rewriteUrlRefsToTemplate(value, definedIds, idVar);
+
+          if (rewritten.changed) {
+            return ` ${jsxAttrName}={${rewritten.template}}`;
+          }
+        }
+      }
+
+      return ` ${jsxAttrName}=${JSON.stringify(value)}`;
+    },
+  );
+}
+
+export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {}): SvgToJsxResult {
+  const scopeIds = options.scopeIds ?? true;
+  const idVar = options.idVar ?? 'id';
+  const withoutComments = body.replace(/<!--[\s\S]*?-->/g, '');
+  const ids = scopeIds ? extractSvgIds(withoutComments) : [];
+  const definedIds = new Set(ids);
+
+  const stylePlaceholders: string[] = [];
+  const withStylePlaceholders = withoutComments.replace(
+    STYLE_TAG_REGEX,
+    (_full, rawAttrs: string | undefined, cssContent: string) => {
+      const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar) : '';
+      let contentExpr = JSON.stringify(cssContent);
+
+      if (definedIds.size > 0 && cssContent.includes('url(')) {
+        const rewritten = rewriteUrlRefsToTemplate(cssContent, definedIds, idVar);
+
+        if (rewritten.changed) {
+          contentExpr = rewritten.template;
+        }
+      }
+
+      const placeholder = `__ICONIFY_GEN_STYLE_${stylePlaceholders.length}__`;
+      stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
+
+      return placeholder;
+    },
+  );
+
+  const convertedTags = withStylePlaceholders.replace(
+    TAG_REGEX,
+    (_full, tag: string, rawAttrs: string | undefined, closing: string) => {
+      if (!rawAttrs) return `<${tag}${closing}>`;
+
+      const convertedAttrs = convertAttributesToJsx(rawAttrs, definedIds, idVar);
+
+      return `<${tag}${convertedAttrs}${closing}>`;
+    },
+  );
+
+  const jsx =
+    stylePlaceholders.length === 0
+      ? convertedTags
+      : convertedTags.replace(/__ICONIFY_GEN_STYLE_(\d+)__/g, (_match, index: string) => {
+          return stylePlaceholders[Number(index)] ?? '';
+        });
+
+  return {
+    jsx,
+    hasIds: ids.length > 0,
+    ids,
+  };
+}
+
+export function svgBodyToJsx(body: string, options?: SvgToJsxOptions): string {
+  return convertSvgBodyToJsx(body, options).jsx;
+}
+
+function scopeUrlRefsForRawTemplate(value: string, definedIds: Set<string>, idVar: string): string {
+  URL_REF_REGEX.lastIndex = 0;
+
+  let lastIndex = 0;
+  let out = '';
+  let match: RegExpExecArray | null;
+
+  while ((match = URL_REF_REGEX.exec(value))) {
+    const refId = match[2] ?? '';
+
+    if (!definedIds.has(refId)) continue;
+
+    out += escapeTemplateLiteral(value.slice(lastIndex, match.index));
+    out += `url(#\${${idVar}}-${escapeTemplateLiteral(refId)})`;
+    lastIndex = match.index + match[0].length;
+  }
+
+  out += escapeTemplateLiteral(value.slice(lastIndex));
+
+  return out;
+}
+
+export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; hasIds: boolean; ids: string[] } {
+  const ids = extractSvgIds(body);
+
+  if (ids.length === 0) {
+    return {
+      htmlExpr: JSON.stringify(body),
+      hasIds: false,
+      ids,
+    };
+  }
+
+  const definedIds = new Set(ids);
+  const stylePlaceholders: string[] = [];
+
+  const withStylePlaceholders = body.replace(
+    STYLE_TAG_REGEX,
+    (_full, rawAttrs: string | undefined, cssContent: string) => {
+      const attrsPart = rawAttrs ? escapeTemplateLiteral(rawAttrs) : '';
+      const scopedCss = scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar);
+      const placeholder = `__ICONIFY_GEN_RAW_STYLE_${stylePlaceholders.length}__`;
+      stylePlaceholders.push(`<style${attrsPart}>${scopedCss}</style>`);
+
+      return placeholder;
+    },
+  );
+
+  let out = '';
+  let lastIndex = 0;
+  TAG_REGEX.lastIndex = 0;
+
+  let tagMatch: RegExpExecArray | null;
+
+  while ((tagMatch = TAG_REGEX.exec(withStylePlaceholders))) {
+    out += escapeTemplateLiteral(withStylePlaceholders.slice(lastIndex, tagMatch.index));
+
+    const tag = tagMatch[1] ?? '';
+    const rawAttrs = tagMatch[2];
+    const closing = tagMatch[3] ?? '';
+
+    if (!rawAttrs) {
+      out += escapeTemplateLiteral(tagMatch[0]);
+    } else {
+      let attrsOut = '';
+      let attrLastIndex = 0;
+      ATTR_REGEX.lastIndex = 0;
+
+      let attrMatch: RegExpExecArray | null;
+
+      while ((attrMatch = ATTR_REGEX.exec(rawAttrs))) {
+        attrsOut += escapeTemplateLiteral(rawAttrs.slice(attrLastIndex, attrMatch.index));
+
+        const attrName = attrMatch[1] ?? '';
+        const quote = attrMatch[2] !== undefined ? '"' : "'";
+        const value = attrMatch[2] ?? attrMatch[3] ?? '';
+
+        if (attrName === 'id' && definedIds.has(value)) {
+          attrsOut += ` id=${quote}\${${idVar}}-${escapeTemplateLiteral(value)}${quote}`;
+        } else if ((attrName === 'href' || attrName === 'xlink:href') && value.startsWith('#') && definedIds.has(value.slice(1))) {
+          attrsOut += ` ${escapeTemplateLiteral(attrName)}=${quote}#\${${idVar}}-${escapeTemplateLiteral(value.slice(1))}${quote}`;
+        } else if (value.includes('url(')) {
+          attrsOut += ` ${escapeTemplateLiteral(attrName)}=${quote}${scopeUrlRefsForRawTemplate(value, definedIds, idVar)}${quote}`;
+        } else {
+          attrsOut += escapeTemplateLiteral(attrMatch[0]);
+        }
+
+        attrLastIndex = attrMatch.index + attrMatch[0].length;
+      }
+
+      attrsOut += escapeTemplateLiteral(rawAttrs.slice(attrLastIndex));
+      out += `<${escapeTemplateLiteral(tag)}${attrsOut}${escapeTemplateLiteral(closing)}>`;
+    }
+
+    lastIndex = tagMatch.index + tagMatch[0].length;
+  }
+
+  out += escapeTemplateLiteral(withStylePlaceholders.slice(lastIndex));
+
+  const templateBody =
+    stylePlaceholders.length === 0
+      ? out
+      : out.replace(/__ICONIFY_GEN_RAW_STYLE_(\d+)__/g, (_match, index: string) => {
+          return stylePlaceholders[Number(index)] ?? '';
+        });
+
+  return {
+    htmlExpr: `\`${templateBody}\``,
+    hasIds: true,
+    ids,
+  };
 }

@@ -1,4 +1,4 @@
-import { svgBodyToJsx } from './svgToJsx.js';
+import { convertSvgBodyToJsx, scopeRawSvgIds } from './svgToJsx.js';
 import type { IconFormat, IconRef, RenderMode } from './types.js';
 
 const RESERVED_IDENTIFIERS = new Set([
@@ -57,6 +57,16 @@ export function toComponentName(iconName: string): string {
   return pascal;
 }
 
+function buildReactImport({ format, hasIds }: { format: IconFormat; hasIds: boolean }): string {
+  if (format === 'tsx') {
+    return hasIds
+      ? "import { useId, type SVGProps } from 'react';\n\n"
+      : "import type { SVGProps } from 'react';\n\n";
+  }
+
+  return hasIds ? "import { useId } from 'react';\n\n" : '';
+}
+
 export function renderIconFile({
   ref,
   body,
@@ -73,20 +83,23 @@ export function renderIconFile({
   header: string;
 }): string {
   const component = toComponentName(ref.name);
-  const typeImport = format === 'tsx' ? "import type { SVGProps } from 'react';\n\n" : '';
   const propsSignature = format === 'tsx' ? 'props: SVGProps<SVGSVGElement>' : 'props';
 
   if (renderMode === 'raw') {
+    const { htmlExpr, hasIds } = scopeRawSvgIds(body);
+    const reactImport = buildReactImport({ format, hasIds });
+    const idHook = hasIds ? '  const id = useId();\n\n' : '';
+
     return `${header}
-${typeImport}export default function ${component}(${propsSignature}) {
-  return (
+${reactImport}export default function ${component}(${propsSignature}) {
+${idHook}  return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width="1em"
       height="1em"
       viewBox=${JSON.stringify(viewBox)}
       {...props}
-      dangerouslySetInnerHTML={{ __html: ${JSON.stringify(body)} }}
+      dangerouslySetInnerHTML={{ __html: ${htmlExpr} }}
     />
   );
 }
@@ -95,11 +108,13 @@ ${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
 `;
   }
 
-  const jsxBody = svgBodyToJsx(body);
+  const { jsx: jsxBody, hasIds } = convertSvgBodyToJsx(body);
+  const reactImport = buildReactImport({ format, hasIds });
+  const idHook = hasIds ? '  const id = useId();\n\n' : '';
 
   return `${header}
-${typeImport}export default function ${component}(${propsSignature}) {
-  return (
+${reactImport}export default function ${component}(${propsSignature}) {
+${idHook}  return (
     <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} {...props}>
       ${jsxBody}
     </svg>

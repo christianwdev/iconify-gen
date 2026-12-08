@@ -1,13 +1,24 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { generateIcons, scanIconImports, svgBodyToJsx, toComponentName } from '../src/index.js';
+import ts from 'typescript';
+import {
+  convertSvgBodyToJsx,
+  formatSummary,
+  generateIcons,
+  renderIconFile,
+  scanIconImports,
+  svgBodyToJsx,
+  toComponentName,
+} from '../src/index.js';
 import { withIconifyGen } from '../src/next.js';
 import { iconifyGen } from '../src/vite.js';
 
 const tempDirs: string[] = [];
+const originalFetch = globalThis.fetch;
 
 function createTempProject(): string {
   const dir = mkdtempSync(join(tmpdir(), 'iconify-gen-test-'));
@@ -17,7 +28,28 @@ function createTempProject(): string {
   return dir;
 }
 
+function assertValidTsx(source: string, fileName = 'Icon.tsx'): void {
+  const result = ts.transpileModule(source, {
+    fileName,
+    reportDiagnostics: true,
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      strict: true,
+    },
+  });
+
+  assert.deepEqual(
+    result.diagnostics?.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')) ?? [],
+    [],
+    `Expected valid TSX for ${fileName}:\n${source}`,
+  );
+}
+
 afterEach(() => {
+  globalThis.fetch = originalFetch;
+
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
 
@@ -37,23 +69,147 @@ describe('toComponentName', () => {
     assert.equal(toComponentName('3d-rotation'), 'Icon3dRotation');
     assert.equal(toComponentName('default'), 'IconDefault');
     assert.equal(toComponentName('switch'), 'IconSwitch');
+    assert.equal(toComponentName('delete'), 'IconDelete');
+    assert.equal(toComponentName('export'), 'IconExport');
+    assert.equal(toComponentName('function'), 'IconFunction');
+    assert.equal(toComponentName('import'), 'IconImport');
+    assert.equal(toComponentName('null'), 'IconNull');
   });
 });
 
-describe('svgBodyToJsx', () => {
-  it('converts SVG attributes and inline styles to valid JSX', () => {
+describe('svgBodyToJsx & SVG id scoping', () => {
+  it('converts SVG attributes and inline styles to valid JSX without hooks when no ids exist', () => {
     const input =
       '<!-- comment --><path class="a" fill-rule="evenodd" stroke-width="2" xlink:href="#x" data-id="1" style="opacity: 0.5; stroke-linecap: round"/>';
 
-    const output = svgBodyToJsx(input);
+    const { jsx, hasIds, ids } = convertSvgBodyToJsx(input);
 
-    assert.equal(output.includes('<!--'), false);
-    assert.ok(output.includes('className="a"'));
-    assert.ok(output.includes('fillRule="evenodd"'));
-    assert.ok(output.includes('strokeWidth="2"'));
-    assert.ok(output.includes('xlinkHref="#x"'));
-    assert.ok(output.includes('data-id="1"'));
-    assert.ok(output.includes('style={{ opacity: "0.5", strokeLinecap: "round" }}'));
+    assert.equal(hasIds, false);
+    assert.deepEqual(ids, []);
+    assert.equal(svgBodyToJsx(input), jsx);
+    assert.equal(jsx.includes('<!--'), false);
+    assert.ok(jsx.includes('className="a"'));
+    assert.ok(jsx.includes('fillRule="evenodd"'));
+    assert.ok(jsx.includes('strokeWidth="2"'));
+    assert.ok(jsx.includes('xlinkHref="#x"'));
+    assert.ok(jsx.includes('data-id="1"'));
+    assert.ok(jsx.includes('style={{ opacity: "0.5", strokeLinecap: "round" }}'));
+  });
+
+  it('scopes defined SVG ids across id, url(#...), href, xlink:href, inline style, and <style> tags', () => {
+    const input = `
+      <!-- <linearGradient id="ignoredCommentId"/> -->
+      <style>.bg{fill:url(#grad-main);}</style>
+      <defs>
+        <linearGradient id="grad-main" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ff0000"/>
+          <stop offset="100%" stop-color="#0000ff"/>
+        </linearGradient>
+        <clipPath id="clip_0">
+          <rect width="24" height="24"/>
+        </clipPath>
+        <mask id="mask-1">
+          <circle cx="12" cy="12" r="10" fill="#fff"/>
+        </mask>
+        <path id="shape1" d="M2 2h20v20H2z"/>
+      </defs>
+      <g clip-path="url(#clip_0)" mask="url('#mask-1')">
+        <path class="bg" fill="url(#grad-main)" style="stroke: url(#grad-main); opacity: 0.9" d="M0 0h24v24H0z"/>
+        <use href="#shape1" x="1"/>
+        <use xlink:href="#shape1" x="2"/>
+        <use href="#external-ref" x="3"/>
+      </g>
+    `;
+
+    const result = convertSvgBodyToJsx(input);
+
+    assert.equal(result.hasIds, true);
+    assert.deepEqual(result.ids, ['grad-main', 'clip_0', 'mask-1', 'shape1']);
+    assert.equal(result.jsx.includes('ignoredCommentId'), false);
+    assert.ok(result.jsx.includes('id={`${id}-grad-main`}'));
+    assert.ok(result.jsx.includes('id={`${id}-clip_0`}'));
+    assert.ok(result.jsx.includes('id={`${id}-mask-1`}'));
+    assert.ok(result.jsx.includes('id={`${id}-shape1`}'));
+    assert.ok(result.jsx.includes('clipPath={`url(#${id}-clip_0)`}'));
+    assert.ok(result.jsx.includes('mask={`url(#${id}-mask-1)`}'));
+    assert.ok(result.jsx.includes('fill={`url(#${id}-grad-main)`}'));
+    assert.ok(result.jsx.includes('style={{ stroke: `url(#${id}-grad-main)`, opacity: "0.9" }}'));
+    assert.ok(result.jsx.includes('href={`#${id}-shape1`}'));
+    assert.ok(result.jsx.includes('xlinkHref={`#${id}-shape1`}'));
+    assert.ok(result.jsx.includes('href="#external-ref"'));
+    assert.ok(result.jsx.includes('<style>{`.bg{fill:url(#${id}-grad-main);}`}</style>'));
+
+    const renderedTsx = renderIconFile({
+      ref: { set: 'brand', name: 'complex-grad' },
+      body: input,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+    });
+
+    assert.ok(renderedTsx.includes("import { useId, type SVGProps } from 'react';"));
+    assert.ok(renderedTsx.includes('const id = useId();'));
+    assertValidTsx(renderedTsx, 'complex-grad.tsx');
+
+    const renderedJsx = renderIconFile({
+      ref: { set: 'brand', name: 'complex-grad' },
+      body: input,
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+    });
+
+    assert.ok(renderedJsx.includes("import { useId } from 'react';"));
+    assert.equal(renderedJsx.includes('SVGProps'), false);
+    assert.ok(renderedJsx.includes('const id = useId();'));
+    assertValidTsx(renderedJsx, 'complex-grad.jsx');
+
+    const renderedRaw = renderIconFile({
+      ref: { set: 'brand', name: 'complex-grad' },
+      body: input,
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'raw',
+      header: '/* test */',
+    });
+
+    assert.ok(renderedRaw.includes("import { useId, type SVGProps } from 'react';"));
+    assert.ok(renderedRaw.includes('const id = useId();'));
+    assert.ok(renderedRaw.includes('id="${id}-grad-main"'));
+    assert.ok(renderedRaw.includes('url(#${id}-grad-main)'));
+    assert.ok(renderedRaw.includes('href="#${id}-shape1"'));
+    assert.ok(renderedRaw.includes('xlink:href="#${id}-shape1"'));
+    assertValidTsx(renderedRaw, 'complex-grad-raw.tsx');
+  });
+
+  it('keeps plain icons without ids zero-hook in both tsx and jsx formats', () => {
+    const plainTsx = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: '<path fill="currentColor" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>',
+      viewBox: '0 0 24 24',
+      format: 'tsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+    });
+
+    assert.equal(plainTsx.includes('useId'), false);
+    assert.ok(plainTsx.includes("import type { SVGProps } from 'react';"));
+    assertValidTsx(plainTsx, 'home.tsx');
+
+    const plainJsx = renderIconFile({
+      ref: { set: 'mdi', name: 'home' },
+      body: '<path fill="currentColor" d="M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z"/>',
+      viewBox: '0 0 24 24',
+      format: 'jsx',
+      renderMode: 'jsx',
+      header: '/* test */',
+    });
+
+    assert.equal(plainJsx.includes('useId'), false);
+    assert.equal(plainJsx.includes('import '), false);
+    assertValidTsx(plainJsx, 'home.jsx');
   });
 });
 
@@ -69,6 +225,7 @@ describe('scanIconImports', () => {
         import HomeIcon from '~icons/mdi/home';
         export { default as CheckIcon } from '~icons/mdi/check.tsx';
         const lazy = () => import('~icons/mdi/bell.jsx');
+        import BrandMark from '~icons/brand/my_logo';
       `,
     );
 
@@ -80,6 +237,7 @@ describe('scanIconImports', () => {
     });
 
     assert.deepEqual(refs, [
+      { set: 'brand', name: 'my_logo' },
       { set: 'mdi', name: 'bell' },
       { set: 'mdi', name: 'check' },
       { set: 'mdi', name: 'home' },
@@ -88,7 +246,7 @@ describe('scanIconImports', () => {
 });
 
 describe('generateIcons', () => {
-  it('generates typed .tsx components, supports --check, and prunes even when zero imports remain', () => {
+  it('generates typed .tsx components, supports --check, and prunes even when zero imports remain', async () => {
     const root = createTempProject();
     const appFile = join(root, 'src', 'App.tsx');
     const customFile = join(root, 'src', 'icons', 'custom.tsx');
@@ -104,26 +262,30 @@ describe('generateIcons', () => {
       `,
     );
 
-    const checkBefore = generateIcons({ cwd: root, check: true });
+    const checkBefore = await generateIcons({ cwd: root, check: true });
     assert.equal(checkBefore.written, 2);
     assert.equal(checkBefore.unchanged, 0);
     assert.equal(checkBefore.pruned, 0);
+    assert.equal(checkBefore.fetched, 0);
     assert.equal(checkBefore.outOfDate, true);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
 
-    const first = generateIcons({ cwd: root });
+    const first = await generateIcons({ cwd: root });
     assert.equal(first.written, 2);
     assert.equal(first.unchanged, 0);
     assert.equal(first.pruned, 0);
+    assert.equal(first.fetched, 0);
     assert.equal(first.outOfDate, true);
 
     const homeSource = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
     assert.ok(homeSource.includes("import type { SVGProps } from 'react';"));
+    assert.equal(homeSource.includes('useId'), false);
     assert.ok(homeSource.includes('export default function Home(props: SVGProps<SVGSVGElement>)'));
     assert.equal(homeSource.includes('dangerouslySetInnerHTML'), false);
     assert.ok(homeSource.includes('Home.displayName = "mdi:home";'));
+    assertValidTsx(homeSource, 'home.tsx');
 
-    const second = generateIcons({ cwd: root });
+    const second = await generateIcons({ cwd: root });
     assert.equal(second.written, 0);
     assert.equal(second.unchanged, 2);
     assert.equal(second.pruned, 0);
@@ -131,7 +293,7 @@ describe('generateIcons', () => {
 
     writeFileSync(appFile, 'export const Empty = () => null;\n');
 
-    const prunedAll = generateIcons({ cwd: root });
+    const prunedAll = await generateIcons({ cwd: root });
     assert.equal(prunedAll.written, 0);
     assert.equal(prunedAll.unchanged, 0);
     assert.equal(prunedAll.pruned, 2);
@@ -141,11 +303,43 @@ describe('generateIcons', () => {
     assert.equal(existsSync(customFile), true);
   });
 
-  it('supports jsx format, raw renderMode, and custom prefix', () => {
+  it('stress-tests real MDI reserved-name icons and emits valid TSX', async () => {
+    const root = createTempProject();
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import DeleteIcon from '~icons/mdi/delete';
+        import ExportIcon from '~icons/mdi/export';
+        import FunctionIcon from '~icons/mdi/function';
+        import ImportIcon from '~icons/mdi/import';
+        import NullIcon from '~icons/mdi/null';
+        import SwitchIcon from '~icons/mdi/switch';
+      `,
+    );
+
+    const result = await generateIcons({ cwd: root });
+    assert.equal(result.written, 6);
+
+    for (const [icon, expectedComponent] of [
+      ['delete', 'IconDelete'],
+      ['export', 'IconExport'],
+      ['function', 'IconFunction'],
+      ['import', 'IconImport'],
+      ['null', 'IconNull'],
+      ['switch', 'IconSwitch'],
+    ] as const) {
+      const source = readFileSync(join(root, 'src', 'icons', 'mdi', `${icon}.tsx`), 'utf8');
+      assert.ok(source.includes(`export default function ${expectedComponent}(props: SVGProps<SVGSVGElement>)`));
+      assert.ok(source.includes(`${expectedComponent}.displayName = "mdi:${icon}";`));
+      assertValidTsx(source, `${icon}.tsx`);
+    }
+  });
+
+  it('supports jsx format, raw renderMode, and custom prefix', async () => {
     const root = createTempProject();
     writeFileSync(join(root, 'src', 'App.jsx'), "import Home from '@icons/mdi/home.jsx';\n");
 
-    const result = generateIcons({
+    const result = await generateIcons({
       cwd: root,
       prefix: '@icons',
       format: 'jsx',
@@ -156,55 +350,393 @@ describe('generateIcons', () => {
     const source = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.jsx'), 'utf8');
     assert.ok(source.includes('export default function Home(props)'));
     assert.ok(source.includes('dangerouslySetInnerHTML'));
+    assert.equal(source.includes('useId'), false);
   });
 
-  it('throws a clear error for unknown icons or missing icon sets', () => {
+  it('throws a clear error for unknown icons or missing icon sets when fetch is disabled', async () => {
     const root = createTempProject();
     writeFileSync(join(root, 'src', 'App.tsx'), "import Bad from '~icons/mdi/definitely-not-a-real-icon-xyz';\n");
 
-    assert.throws(() => generateIcons({ cwd: root }), /Unknown icon "mdi:definitely-not-a-real-icon-xyz"/);
+    await assert.rejects(() => generateIcons({ cwd: root }), /Unknown icon "mdi:definitely-not-a-real-icon-xyz"/);
 
     writeFileSync(join(root, 'src', 'App.tsx'), "import Missing from '~icons/not-installed-set/foo';\n");
-    assert.throws(() => generateIcons({ cwd: root }), /Missing icon set "@iconify-json\/not-installed-set"/);
+    await assert.rejects(() => generateIcons({ cwd: root }), /Missing icon set "@iconify-json\/not-installed-set"/);
   });
 });
 
-describe('framework integrations', () => {
-  it('Vite plugin generates on buildStart and ignores output directory changes', () => {
+describe('Iconify API fetch fallback', () => {
+  it('batches missing icons per set, prioritizes local @iconify-json/*, and stays offline on subsequent runs', async () => {
     const root = createTempProject();
     const appFile = join(root, 'src', 'App.tsx');
-    writeFileSync(appFile, "import Home from '~icons/mdi/home';\n");
 
-    const plugin = iconifyGen({ cwd: root, log: false });
-    plugin.buildStart();
+    writeFileSync(
+      appFile,
+      `
+        import Home from '~icons/mdi/home';
+        import Star from '~icons/lucide/star';
+        import Sparkle from '~icons/lucide/24-sparkle';
+        import Flame from '~icons/tabler/flame';
+      `,
+    );
+
+    const requestedUrls: string[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.startsWith('https://api.iconify.design/lucide.json?icons=')) {
+        return new Response(
+          JSON.stringify({
+            prefix: 'lucide',
+            width: 24,
+            height: 24,
+            icons: {
+              star: { body: '<path fill="none" stroke="currentColor" d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/>' },
+              '24-sparkle': {
+                body: '<defs><linearGradient id="g1"><stop offset="0%" stop-color="#fff"/><stop offset="100%" stop-color="#000"/></linearGradient></defs><circle cx="12" cy="12" r="8" fill="url(#g1)"/>',
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url === 'https://api.iconify.design/tabler.json?icons=flame') {
+        return new Response(
+          JSON.stringify({
+            prefix: 'tabler',
+            width: 24,
+            height: 24,
+            icons: {
+              flame: { body: '<path d="M12 3c2 4 6 6 6 11a6 6 0 1 1-12 0c0-5 4-7 6-11z"/>' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+    }) as typeof fetch;
+
+    const first = await generateIcons({ cwd: root, fetch: true });
+
+    assert.equal(first.written, 4);
+    assert.equal(first.fetched, 3);
+    assert.equal(first.unchanged, 0);
+    assert.equal(first.pruned, 0);
+    assert.equal(first.total, 4);
+    assert.ok(formatSummary(first).includes('(3 fetched)'));
+
+    // Local @iconify-json/mdi must NOT trigger any network request, and lucide icons must be batched in one request.
+    assert.deepEqual(requestedUrls, [
+      'https://api.iconify.design/lucide.json?icons=24-sparkle,star',
+      'https://api.iconify.design/tabler.json?icons=flame',
+    ]);
+
+    const sparkleSource = readFileSync(join(root, 'src', 'icons', 'lucide', '24-sparkle.tsx'), 'utf8');
+    assert.ok(sparkleSource.includes("import { useId, type SVGProps } from 'react';"));
+    assert.ok(sparkleSource.includes('export default function Icon24Sparkle(props: SVGProps<SVGSVGElement>)'));
+    assert.ok(sparkleSource.includes('id={`${id}-g1`}'));
+    assert.ok(sparkleSource.includes('fill={`url(#${id}-g1)`}'));
+    assertValidTsx(sparkleSource, '24-sparkle.tsx');
+
+    const starSource = readFileSync(join(root, 'src', 'icons', 'lucide', 'star.tsx'), 'utf8');
+    assert.equal(starSource.includes('useId'), false);
+    assertValidTsx(starSource, 'star.tsx');
+
+    // Subsequent runs MUST stay 100% offline even if fetch throws!
+    globalThis.fetch = (async () => {
+      throw new Error('Network should not be called on subsequent runs');
+    }) as typeof fetch;
+
+    const second = await generateIcons({ cwd: root, fetch: true });
+    assert.equal(second.written, 0);
+    assert.equal(second.fetched, 0);
+    assert.equal(second.unchanged, 4);
+    assert.equal(second.outOfDate, false);
+
+    // Offline CI --check without --fetch also succeeds once icons are written on disk!
+    const offlineCheck = await generateIcons({ cwd: root, check: true, fetch: false });
+    assert.equal(offlineCheck.written, 0);
+    assert.equal(offlineCheck.unchanged, 4);
+    assert.equal(offlineCheck.outOfDate, false);
+  });
+
+  it('throws clear errors when fetched icon or icon set does not exist', async () => {
+    const root = createTempProject();
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Nope from '~icons/ghostset/missing-icon';\n");
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ prefix: 'ghostset', icons: {}, not_found: ['missing-icon'] }), {
+        status: 200,
+      })) as typeof fetch;
+
+    await assert.rejects(() => generateIcons({ cwd: root, fetch: true }), /Unknown icon "ghostset:missing-icon"/);
+
+    globalThis.fetch = (async () => new Response('Not Found', { status: 404, statusText: 'Not Found' })) as typeof fetch;
+
+    await assert.rejects(() => generateIcons({ cwd: root, fetch: true }), /Failed to fetch icon set "ghostset" from Iconify API \(404/);
+  });
+
+  it('chunks large sets cleanly when icons query exceeds URL budget', async () => {
+    const root = createTempProject();
+    const iconNames = Array.from({ length: 25 }, (_, i) => `very-long-icon-name-number-${String(i).padStart(2, '0')}`);
+
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      iconNames.map((name, i) => `import I${i} from '~icons/huge-set/${name}';`).join('\n'),
+    );
+
+    const requestedUrls: string[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      requestedUrls.push(url.toString());
+      const requested = (url.searchParams.get('icons') ?? '').split(',').filter(Boolean);
+      const icons: Record<string, { body: string }> = {};
+
+      for (const name of requested) {
+        icons[name] = { body: `<path d="M0 0h24v24H0z" data-icon="${name}"/>` };
+      }
+
+      return new Response(JSON.stringify({ prefix: 'huge-set', width: 24, height: 24, icons }), { status: 200 });
+    }) as typeof fetch;
+
+    const result = await generateIcons({ cwd: root, fetch: true });
+    assert.equal(result.written, 25);
+    assert.equal(result.fetched, 25);
+    assert.ok(requestedUrls.length >= 2, `Expected chunked fetch requests, got ${requestedUrls.length}`);
+  });
+});
+
+describe('customCollections', () => {
+  it('scans, converts with useId scoping, supports config file, and prunes local custom SVG icons', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'src', 'assets', 'svg');
+    mkdirSync(svgDir, { recursive: true });
+
+    writeFileSync(
+      join(svgDir, 'logo.svg'),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <clipPath id="badgeClip">
+      <rect width="32" height="32" rx="6"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#badgeClip)">
+    <rect width="32" height="32" fill="url(#brandGrad)"/>
+  </g>
+</svg>`,
+    );
+
+    // SVG using width/height without viewBox and root stroke attributes
+    writeFileSync(
+      join(svgDir, '24-mark.svg'),
+      `<svg xmlns="http://www.w3.org/2000/svg" width="48px" height="48px" fill="none" stroke="currentColor" stroke-width="2">
+  <circle cx="24" cy="24" r="20"/>
+</svg>`,
+    );
+
+    writeFileSync(
+      join(root, 'iconify-gen.config.json'),
+      JSON.stringify({
+        customCollections: {
+          brand: './src/assets/svg',
+        },
+      }),
+    );
+
+    const appFile = join(root, 'src', 'App.tsx');
+    writeFileSync(
+      appFile,
+      `
+        import BrandLogo from '~icons/brand/logo';
+        import Mark from '~icons/brand/24-mark';
+      `,
+    );
+
+    const first = await generateIcons({ cwd: root });
+    assert.equal(first.written, 2);
+    assert.equal(first.pruned, 0);
+
+    const logoSource = readFileSync(join(root, 'src', 'icons', 'brand', 'logo.tsx'), 'utf8');
+    assert.ok(logoSource.includes("import { useId, type SVGProps } from 'react';"));
+    assert.ok(logoSource.includes('const id = useId();'));
+    assert.ok(logoSource.includes('viewBox="0 0 32 32"'));
+    assert.ok(logoSource.includes('id={`${id}-brandGrad`}'));
+    assert.ok(logoSource.includes('id={`${id}-badgeClip`}'));
+    assert.ok(logoSource.includes('clipPath={`url(#${id}-badgeClip)`}'));
+    assert.ok(logoSource.includes('fill={`url(#${id}-brandGrad)`}'));
+    assert.ok(logoSource.includes('Logo.displayName = "brand:logo";'));
+    assertValidTsx(logoSource, 'logo.tsx');
+
+    const markSource = readFileSync(join(root, 'src', 'icons', 'brand', '24-mark.tsx'), 'utf8');
+    assert.equal(markSource.includes('useId'), false);
+    assert.ok(markSource.includes('export default function Icon24Mark(props: SVGProps<SVGSVGElement>)'));
+    assert.ok(markSource.includes('viewBox="0 0 48 48"'));
+    assert.ok(markSource.includes('strokeWidth="2"'));
+    assertValidTsx(markSource, '24-mark.tsx');
+
+    // Prune unused custom icon cleanly
+    writeFileSync(appFile, "import BrandLogo from '~icons/brand/logo';\n");
+    const afterPrune = await generateIcons({ cwd: root });
+    assert.equal(afterPrune.written, 0);
+    assert.equal(afterPrune.unchanged, 1);
+    assert.equal(afterPrune.pruned, 1);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', '24-mark.tsx')), false);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), true);
+  });
+
+  it('throws clear errors for missing or invalid custom SVG files', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'assets');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(join(svgDir, 'broken.svg'), 'not valid svg');
+
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Missing from '~icons/brand/missing';\n");
+    await assert.rejects(
+      () => generateIcons({ cwd: root, customCollections: { brand: './assets' } }),
+      /Unknown custom icon "brand:missing"/,
+    );
+
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Broken from '~icons/brand/broken';\n");
+    await assert.rejects(
+      () => generateIcons({ cwd: root, customCollections: { brand: './assets' } }),
+      /Invalid SVG file/,
+    );
+  });
+});
+
+describe('framework integrations & CLI', () => {
+  it('Vite plugin generates on buildStart (including fetch and customCollections) and handles file watcher updates', async () => {
+    const root = createTempProject();
+    const appFile = join(root, 'src', 'App.tsx');
+    const svgDir = join(root, 'assets');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(join(svgDir, 'badge.svg'), '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>');
+
+    writeFileSync(
+      appFile,
+      `
+        import Home from '~icons/mdi/home';
+        import Badge from '~icons/brand/badge';
+        import Remote from '~icons/lucide/zap';
+      `,
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          prefix: 'lucide',
+          width: 24,
+          height: 24,
+          icons: { zap: { body: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>' } },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    const plugin = iconifyGen({
+      cwd: root,
+      log: false,
+      fetch: true,
+      customCollections: { brand: './assets' },
+    });
+
+    await plugin.buildStart();
 
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'badge.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'lucide', 'zap.tsx')), true);
 
     const listeners = new Map<string, (file: string) => void>();
+    const addedDirs: string[] = [];
 
     plugin.configureServer({
       watcher: {
         on(event, listener) {
           listeners.set(event, listener);
         },
+        add(paths) {
+          addedDirs.push(...(Array.isArray(paths) ? paths : [paths]));
+        },
       },
     });
 
+    assert.deepEqual(addedDirs, [resolve(root, 'assets')]);
+
     writeFileSync(appFile, "import Bell from '~icons/mdi/bell';\n");
     listeners.get('change')?.(appFile);
+
+    // Wait briefly for async watcher sync to complete
+    await new Promise(r => setTimeout(r, 50));
 
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'bell.tsx')), true);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), false);
   });
 
-  it('Next.js wrapper syncs icons on build phase and preserves config', async () => {
+  it('Next.js wrapper syncs icons asynchronously on build phase (including fetch & customCollections) and preserves config', async () => {
     const root = createTempProject();
-    writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+    const svgDir = join(root, 'svg');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(join(svgDir, 'mark.svg'), '<svg viewBox="0 0 20 20"><rect width="20" height="20"/></svg>');
 
-    const wrapped = withIconifyGen({ reactStrictMode: true }, { cwd: root, watchInDev: false, log: false });
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Mark from '~icons/brand/mark';
+        import Sun from '~icons/lucide/sun';
+      `,
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          prefix: 'lucide',
+          width: 24,
+          height: 24,
+          icons: { sun: { body: '<circle cx="12" cy="12" r="5"/>' } },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    const wrapped = withIconifyGen(
+      { reactStrictMode: true },
+      { cwd: root, watchInDev: false, log: false, fetch: true, customCollections: { brand: './svg' } },
+    );
     const config = await wrapped('phase-production-build', {});
 
     assert.deepEqual(config, { reactStrictMode: true });
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'home.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'mark.tsx')), true);
+    assert.equal(existsSync(join(root, 'src', 'icons', 'lucide', 'sun.tsx')), true);
+  });
+
+  it('CLI supports --custom and --help flags', () => {
+    const cliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    if (!existsSync(cliPath)) return;
+
+    const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.ok(help.includes('--fetch'));
+    assert.ok(help.includes('--custom'));
+
+    const root = createTempProject();
+    mkdirSync(join(root, 'svg'), { recursive: true });
+    writeFileSync(join(root, 'svg', 'logo.svg'), '<svg viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></svg>');
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Logo from '~icons/brand/logo';\n");
+
+    const output = execFileSync(process.execPath, [cliPath, '--custom', 'brand=./svg'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+
+    assert.ok(output.includes('1 written'));
+    assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), true);
   });
 });

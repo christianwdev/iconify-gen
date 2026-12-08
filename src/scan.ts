@@ -121,7 +121,7 @@ export function scanIconImports({
 }): IconRef[] {
   const escapedPrefix = escapeRegExp(prefix.replace(/\/+$/, ''));
   const pattern = new RegExp(
-    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9-]+?)(?:\\.[jt]sx?)?['"]`,
+    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.[jt]sx?)?['"]`,
     'gi',
   );
 

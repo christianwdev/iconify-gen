@@ -15,6 +15,8 @@ export type IconifyGenOptions = {
   format?: IconFormat;
   renderMode?: RenderMode;
   check?: boolean;
+  fetch?: boolean;
+  customCollections?: Record<string, string>;
   ignore?: string[];
   header?: string;
 };
@@ -27,6 +29,8 @@ export type ResolvedIconifyGenOptions = {
   format: IconFormat;
   renderMode: RenderMode;
   check: boolean;
+  fetch: boolean;
+  customCollections: Record<string, string>;
   ignore: Set<string>;
   header: string;
 };
@@ -35,6 +39,7 @@ export type GenerateIconsResult = {
   written: number;
   unchanged: number;
   pruned: number;
+  fetched: number;
   total: number;
   outOfDate: boolean;
   icons: IconRef[];
