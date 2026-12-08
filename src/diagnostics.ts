@@ -12,9 +12,13 @@ export function formatIconLocations({
 }): string {
   if (!locations?.length) return '';
 
-  const shown = locations
-    .slice(0, maxDisplay)
-    .map(loc => `${(relative(cwd, loc.file) || loc.file).replace(/\\/g, '/')}:${loc.line}`);
+  const count = Math.min(locations.length, maxDisplay);
+  const shown: string[] = [];
+
+  for (let i = 0; i < count; i += 1) {
+    const loc = locations[i];
+    if (loc) shown.push(`${(relative(cwd, loc.file) || loc.file).replace(/\\/g, '/')}:${loc.line}`);
+  }
 
   if (locations.length > maxDisplay) shown.push(`+${locations.length - maxDisplay} more`);
 
@@ -54,8 +58,10 @@ export function damerauLevenshteinDistance({
   if (!lenA || !lenB) return lenA || lenB;
 
   let prevPrev = new Array<number>(lenB + 1).fill(0);
-  let prev = Array.from({ length: lenB + 1 }, (_, j) => j);
+  let prev = new Array<number>(lenB + 1);
   let curr = new Array<number>(lenB + 1);
+
+  for (let j = 0; j <= lenB; j += 1) prev[j] = j;
 
   for (let i = 1; i <= lenA; i += 1) {
     curr[0] = i;
@@ -88,6 +94,8 @@ export function damerauLevenshteinDistance({
 }
 
 function normalizedTokenKey(value: string): string | null {
+  if (!value.includes('-') && !value.includes('_')) return null;
+
   const tokens = value.split(/[-_]+/).filter(Boolean);
 
   return tokens.length > 1 ? tokens.sort().join('-') : null;
@@ -155,8 +163,15 @@ export function suggestIconNames({
     if (score < Number.POSITIVE_INFINITY) scored.push({ name: rawCandidate, score });
   }
 
-  return scored
-    .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
-    .slice(0, limit)
-    .map(entry => entry.name);
+  scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
+
+  const results: string[] = [];
+  const count = Math.min(scored.length, limit);
+
+  for (let i = 0; i < count; i += 1) {
+    const entry = scored[i];
+    if (entry) results.push(entry.name);
+  }
+
+  return results;
 }

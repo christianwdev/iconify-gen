@@ -116,9 +116,19 @@ function finalizeIconRefs(refMap: Map<string, IconRef>): IconRef[] {
     if (!ref.locations || ref.locations.length <= 1) continue;
 
     ref.locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-    ref.locations = ref.locations.filter(
-      (loc, i, arr) => i === 0 || arr[i - 1]?.file !== loc.file || arr[i - 1]?.line !== loc.line,
-    );
+
+    let write = 1;
+
+    for (let i = 1; i < ref.locations.length; i += 1) {
+      const loc = ref.locations[i];
+      const prev = ref.locations[write - 1];
+
+      if (loc && (!prev || prev.file !== loc.file || prev.line !== loc.line)) {
+        ref.locations[write++] = loc;
+      }
+    }
+
+    ref.locations.length = write;
   }
 
   return refs;

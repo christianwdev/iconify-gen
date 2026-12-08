@@ -324,9 +324,12 @@ async function loadCustomSvgIcon({
   const svgPath = await resolveCustomSvgPath(dir, ref.name, dirListingCache);
 
   if (!svgPath) {
-    const available = [...(dirListingCache.get(dir)?.keys() ?? [])]
-      .filter(name => name.endsWith('.svg'))
-      .map(name => name.slice(0, -4));
+    const available: string[] = [];
+
+    for (const name of dirListingCache.get(dir)?.keys() ?? []) {
+      if (name.endsWith('.svg')) available.push(name.slice(0, -4));
+    }
+
     const locationText = formatIconLocations({ locations: ref.locations, cwd });
     const detail = locationText ? `expected "${expectedPath}", imported at ${locationText}` : `expected "${expectedPath}"`;
     throw new Error(
@@ -665,9 +668,12 @@ async function generateTargetRefs({
       const data = getIconData(localCollection, ref.name);
 
       if (!data) {
-        const candidates = Object.keys(localCollection.icons).concat(
-          localCollection.aliases ? Object.keys(localCollection.aliases) : [],
-        );
+        const candidates = Object.keys(localCollection.icons);
+
+        if (localCollection.aliases) {
+          for (const alias in localCollection.aliases) candidates.push(alias);
+        }
+
         throw new Error(
           `Unknown icon "${ref.set}:${ref.name}" in "@iconify-json/${ref.set}"${formatImportedAtSuffix({ locations: ref.locations, cwd: resolved.cwd })}.${formatSuggestionsSuffix(suggestIconNames({ query: ref.name, candidates }))}`,
         );
@@ -702,9 +708,14 @@ async function generateTargetRefs({
 
   for (const [set, items] of [...pendingFetchBySet.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     items.sort((a, b) => a.ref.name.localeCompare(b.ref.name));
-    const setLocations = items
-      .flatMap(item => item.ref.locations ?? [])
-      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+
+    const setLocations: IconLocation[] = [];
+
+    for (const item of items) {
+      if (item.ref.locations) setLocations.push(...item.ref.locations);
+    }
+
+    if (setLocations.length > 1) setLocations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 
     const collection = await fetchCollectionIcons({
       set,
@@ -826,17 +837,22 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
   const buildIconRef = (key: string): IconRef => {
     const base = parseIconKey(key);
-    const locations = [...(iconToFiles.get(key)?.values() ?? [])]
-      .flat()
-      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+    const locations: IconLocation[] = [];
+
+    for (const locs of iconToFiles.get(key)?.values() ?? []) locations.push(...locs);
+
+    if (locations.length > 1) locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 
     return locations.length > 0 ? { ...base, locations } : base;
   };
 
-  const getSortedIcons = (): IconRef[] =>
-    [...iconToFiles.keys()]
-      .map(buildIconRef)
-      .sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  const getSortedIcons = (): IconRef[] => {
+    const refs: IconRef[] = [];
+
+    for (const key of iconToFiles.keys()) refs.push(buildIconRef(key));
+
+    return refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  };
 
   const fullSync = async (): Promise<GenerateIconsResult> => {
     resolved = resolveOptions({ ...options, check: false });
@@ -1042,7 +1058,10 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       let fetched = 0;
 
       if (toGenerateKeys.size > 0) {
-        const targetRefs = [...toGenerateKeys].map(buildIconRef);
+        const targetRefs: IconRef[] = [];
+
+        for (const key of toGenerateKeys) targetRefs.push(buildIconRef(key));
+
         const generated = await generateTargetRefs({ refs: targetRefs, resolved });
         written = generated.written;
         fetched = generated.fetched;
