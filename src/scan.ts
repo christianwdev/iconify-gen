@@ -11,11 +11,17 @@ function escapeRegExp(value: string): string {
 }
 
 export function hasSourceExtension(fileName: string): boolean {
-  const dot = fileName.lastIndexOf('.');
+  const lower = fileName.toLowerCase();
+
+  if (lower.endsWith('.d.ts') || lower.endsWith('.d.mts') || lower.endsWith('.d.cts')) {
+    return false;
+  }
+
+  const dot = lower.lastIndexOf('.');
 
   if (dot === -1) return false;
 
-  return SOURCE_EXTENSIONS.has(fileName.slice(dot));
+  return SOURCE_EXTENSIONS.has(lower.slice(dot));
 }
 
 export function buildImportPattern(prefix: string): RegExp {

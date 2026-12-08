@@ -19,6 +19,7 @@ export type IconifyGenOptions = {
   customCollections?: Record<string, string>;
   ignore?: string[];
   header?: string;
+  dts?: boolean | string;
 };
 
 export type ResolvedIconifyGenOptions = {
@@ -33,6 +34,7 @@ export type ResolvedIconifyGenOptions = {
   customCollections: Record<string, string>;
   ignore: Set<string>;
   header: string;
+  dts: string | null;
 };
 
 export type GenerateIconsResult = {
@@ -43,6 +45,8 @@ export type GenerateIconsResult = {
   total: number;
   outOfDate: boolean;
   icons: IconRef[];
+  dtsPath?: string;
+  dtsWritten?: boolean;
 };
 
 export type WatchIconsOptions = IconifyGenOptions & {

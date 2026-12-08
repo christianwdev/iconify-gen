@@ -124,3 +124,47 @@ ${idHook}  return (
 ${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
 `;
 }
+
+function escapeSingleQuoted(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function renderAmbientIconModule(specifier: string): string {
+  return [
+    `declare module '${escapeSingleQuoted(specifier)}' {`,
+    "  import type { ComponentType, SVGProps } from 'react';",
+    '  const Icon: ComponentType<SVGProps<SVGSVGElement>>;',
+    '  export default Icon;',
+    '}',
+  ].join('\n');
+}
+
+export function renderDtsFile({
+  refs,
+  prefix,
+  header,
+}: {
+  refs: readonly IconRef[];
+  prefix: string;
+  header: string;
+}): string {
+  const normalizedPrefix = prefix.replace(/\/+$/, '');
+  const seen = new Set<string>();
+  const uniqueRefs: IconRef[] = [];
+
+  for (const ref of refs) {
+    const key = `${ref.set}/${ref.name}`;
+
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    uniqueRefs.push(ref);
+  }
+
+  uniqueRefs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+
+  const blocks = uniqueRefs.map(ref => renderAmbientIconModule(`${normalizedPrefix}/${ref.set}/${ref.name}`));
+  blocks.push(renderAmbientIconModule(`${normalizedPrefix}/*`));
+
+  return `${header}\n\n${blocks.join('\n\n')}\n`;
+}

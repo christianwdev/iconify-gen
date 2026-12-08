@@ -36,7 +36,7 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
           ? ((forceFull = false), pendingPaths.clear(), await syncer.fullSync())
           : await syncer.syncPaths(Array.from(pendingPaths, p => (pendingPaths.delete(p), p)));
 
-        if (log && (result.written > 0 || result.pruned > 0)) {
+        if (log && (result.written > 0 || result.pruned > 0 || result.dtsWritten)) {
           console.log(`[iconify-gen] ${formatSummary(result)}`);
         }
       }
@@ -69,6 +69,8 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
         const abs = resolve(changedFile);
 
         if (abs === resolved.outDir || abs.startsWith(outDirPrefix)) return;
+
+        if (resolved.dts && abs === resolved.dts) return;
 
         pendingPaths.add(abs);
 
