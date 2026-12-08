@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { formatSummary, generateIcons, watchIcons } from './generator.js';
-import { formatInitSummary, initProject, type InitProjectOptions } from './init.js';
+import { formatInitSummary, initProject } from './init.js';
 import type { IconFormat, IconifyGenOptions, RenderMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
@@ -44,6 +44,17 @@ Options:
   -h, --help          Show this help message
 `;
 
+const COMMON_FLAG_CONFIG = {
+  src: { type: 'string', multiple: true },
+  out: { type: 'string' },
+  prefix: { type: 'string' },
+  format: { type: 'string' },
+  quiet: { type: 'boolean', default: false },
+  help: { type: 'boolean', short: 'h', default: false },
+} as const;
+
+const parseDtsValue = (v: string): boolean | string => (v === '' || v === 'true' ? true : v === 'false' ? false : v);
+
 function extractDtsArg(args: string[]): { remainingArgs: string[]; dts?: boolean | string } {
   const remainingArgs: string[] = [];
   let dts: boolean | string | undefined;
@@ -58,82 +69,29 @@ function extractDtsArg(args: string[]): { remainingArgs: string[]; dts?: boolean
 
     if (arg === '--no-dts') {
       dts = false;
-      continue;
-    }
-
-    if (arg === '--dts') {
+    } else if (arg === '--dts') {
       const next = args[i + 1];
-
-      if (next !== undefined && !next.startsWith('-')) {
-        if (next === 'true') {
-          dts = true;
-        } else if (next === 'false') {
-          dts = false;
-        } else {
-          dts = next;
-        }
-
-        i += 1;
-      } else {
-        dts = true;
-      }
-
-      continue;
+      dts = next !== undefined && !next.startsWith('-') ? ((i += 1), parseDtsValue(next)) : true;
+    } else if (arg.startsWith('--dts=')) {
+      dts = parseDtsValue(arg.slice('--dts='.length));
+    } else {
+      remainingArgs.push(arg);
     }
-
-    if (arg.startsWith('--dts=')) {
-      const value = arg.slice('--dts='.length);
-
-      if (value === '' || value === 'true') {
-        dts = true;
-      } else if (value === 'false') {
-        dts = false;
-      } else {
-        dts = value;
-      }
-
-      continue;
-    }
-
-    remainingArgs.push(arg);
   }
 
   return { remainingArgs, dts };
 }
 
-function runInit(rawArgs: string[]): void {
-  const { remainingArgs, dts } = extractDtsArg(rawArgs);
-  const { values } = parseArgs({
-    args: remainingArgs,
-    options: {
-      src: { type: 'string', multiple: true },
-      out: { type: 'string' },
-      prefix: { type: 'string' },
-      format: { type: 'string' },
-      yes: { type: 'boolean', short: 'y', default: false },
-      quiet: { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
-    strict: true,
-  });
+function buildBaseOptions(
+  values: { src?: string[]; out?: string; prefix?: string; format?: string },
+  dts?: boolean | string,
+): IconifyGenOptions {
+  const options: IconifyGenOptions = {};
 
-  if (values.help) {
-    console.log(INIT_HELP);
-
-    return;
-  }
-
-  const options: InitProjectOptions = {
-    yes: values.yes,
-  };
-
-  if (values.src && values.src.length > 0) {
-    options.src = values.src.length === 1 ? values.src[0] : values.src;
-  }
-
+  if (values.src?.length) options.src = values.src.length === 1 ? values.src[0] : values.src;
   if (values.out) options.outDir = values.out;
-
   if (values.prefix) options.prefix = values.prefix;
+  if (dts !== undefined) options.dts = dts;
 
   if (values.format !== undefined) {
     if (values.format !== 'tsx' && values.format !== 'jsx') {
@@ -144,81 +102,62 @@ function runInit(rawArgs: string[]): void {
     options.format = values.format as IconFormat;
   }
 
-  if (dts !== undefined) options.dts = dts;
-
-  const result = initProject(options);
-
-  if (!values.quiet) {
-    console.log(formatInitSummary(result));
-  }
+  return options;
 }
 
 async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
+  const isInit = rawArgs[0] === 'init';
+  const { remainingArgs, dts } = extractDtsArg(isInit ? rawArgs.slice(1) : rawArgs);
 
-  if (rawArgs[0] === 'init') {
+  if (isInit) {
     try {
-      runInit(rawArgs.slice(1));
+      const { values } = parseArgs({
+        args: remainingArgs,
+        options: { ...COMMON_FLAG_CONFIG, yes: { type: 'boolean', short: 'y', default: false } },
+        strict: true,
+      });
+
+      if (values.help) {
+        console.log(INIT_HELP);
+        return;
+      }
+
+      const result = initProject({ ...buildBaseOptions(values, dts), yes: values.yes });
+
+      if (!values.quiet) console.log(formatInitSummary(result));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`[iconify-gen] ${message}`);
+      console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
 
     return;
   }
 
-  const { remainingArgs, dts } = extractDtsArg(rawArgs);
   const { values } = parseArgs({
     args: remainingArgs,
     options: {
-      src: { type: 'string', multiple: true },
-      out: { type: 'string' },
-      prefix: { type: 'string' },
-      format: { type: 'string' },
+      ...COMMON_FLAG_CONFIG,
       raw: { type: 'boolean', default: false },
       fetch: { type: 'boolean', default: false },
       custom: { type: 'string', multiple: true },
       check: { type: 'boolean', default: false },
       watch: { type: 'boolean', default: false },
-      quiet: { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
     },
     strict: true,
   });
 
   if (values.help) {
     console.log(HELP);
-
     return;
   }
 
-  const options: IconifyGenOptions = {};
-
-  if (values.src && values.src.length > 0) {
-    options.src = values.src.length === 1 ? values.src[0] : values.src;
-  }
-
-  if (values.out) options.outDir = values.out;
-
-  if (values.prefix) options.prefix = values.prefix;
-
-  if (values.format !== undefined) {
-    if (values.format !== 'tsx' && values.format !== 'jsx') {
-      console.error(`Invalid --format "${values.format}". Expected "tsx" or "jsx".`);
-      process.exit(1);
-    }
-
-    options.format = values.format as IconFormat;
-  }
+  const options = buildBaseOptions(values, dts);
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
-
   if (values.fetch) options.fetch = true;
 
-  if (dts !== undefined) options.dts = dts;
-
-  if (values.custom && values.custom.length > 0) {
+  if (values.custom?.length) {
     const customCollections: Record<string, string> = {};
 
     for (const entry of values.custom) {
@@ -245,10 +184,7 @@ async function main(): Promise<void> {
           console.log(`[iconify-gen] ${formatSummary(result)}`);
         }
       },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(`[iconify-gen] ${message}`);
-      },
+      onError: error => console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`),
     });
 
     if (!values.quiet) console.log('[iconify-gen] Watching for icon import changes...');
@@ -268,15 +204,12 @@ async function main(): Promise<void> {
     const result = await generateIcons({ ...options, check: values.check });
 
     if (values.check && result.outOfDate) {
-      const reasons: string[] = [];
-
-      if (result.written > 0 || result.pruned > 0 || !result.dtsWritten) {
-        reasons.push(`${result.written} missing/changed`, `${result.pruned} unused`);
-      }
-
-      if (result.dtsWritten) {
-        reasons.push('declarations (.d.ts) missing/stale');
-      }
+      const reasons = [
+        ...(result.written > 0 || result.pruned > 0 || !result.dtsWritten
+          ? [`${result.written} missing/changed`, `${result.pruned} unused`]
+          : []),
+        ...(result.dtsWritten ? ['declarations (.d.ts) missing/stale'] : []),
+      ];
 
       console.error(`Icons are out of date: ${reasons.join(', ')}. Run "iconify-gen" to sync.`);
       process.exit(1);
@@ -284,8 +217,7 @@ async function main(): Promise<void> {
 
     if (!values.quiet) console.log(formatSummary(result));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[iconify-gen] ${message}`);
+    console.error(`[iconify-gen] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 }

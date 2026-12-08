@@ -125,20 +125,6 @@ ${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};
 `;
 }
 
-function escapeSingleQuoted(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-}
-
-function renderAmbientIconModule(specifier: string): string {
-  return [
-    `declare module '${escapeSingleQuoted(specifier)}' {`,
-    "  import type { ComponentType, SVGProps } from 'react';",
-    '  const Icon: ComponentType<SVGProps<SVGSVGElement>>;',
-    '  export default Icon;',
-    '}',
-  ].join('\n');
-}
-
 export function renderDtsFile({
   refs,
   prefix,
@@ -148,23 +134,15 @@ export function renderDtsFile({
   prefix: string;
   header: string;
 }): string {
-  const normalizedPrefix = prefix.replace(/\/+$/, '');
-  const seen = new Set<string>();
-  const uniqueRefs: IconRef[] = [];
-
-  for (const ref of refs) {
-    const key = `${ref.set}/${ref.name}`;
-
-    if (seen.has(key)) continue;
-
-    seen.add(key);
-    uniqueRefs.push(ref);
-  }
-
-  uniqueRefs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
-
-  const blocks = uniqueRefs.map(ref => renderAmbientIconModule(`${normalizedPrefix}/${ref.set}/${ref.name}`));
-  blocks.push(renderAmbientIconModule(`${normalizedPrefix}/*`));
+  const base = prefix.replace(/\/+$/, '');
+  const unique = [...new Map(refs.map(ref => [`${ref.set}/${ref.name}`, ref])).values()].sort(
+    (a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name),
+  );
+  const specifiers = [...unique.map(ref => `${base}/${ref.set}/${ref.name}`), `${base}/*`];
+  const blocks = specifiers.map(
+    spec =>
+      `declare module '${spec.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' {\n  import type { ComponentType, SVGProps } from 'react';\n  const Icon: ComponentType<SVGProps<SVGSVGElement>>;\n  export default Icon;\n}`,
+  );
 
   return `${header}\n\n${blocks.join('\n\n')}\n`;
 }

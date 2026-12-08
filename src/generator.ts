@@ -182,13 +182,12 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
   const fetch = merged.fetch ?? false;
   const ignore = new Set([...DEFAULT_IGNORE, ...(merged.ignore ?? [])]);
   const header = merged.header ?? DEFAULT_HEADER;
-  let dts: string | null = null;
-
-  if (merged.dts === true) {
-    dts = join(outDir, DEFAULT_DTS_FILE_NAME);
-  } else if (typeof merged.dts === 'string' && merged.dts.trim().length > 0) {
-    dts = resolve(cwd, merged.dts.trim());
-  }
+  const dts =
+    merged.dts === true
+      ? join(outDir, DEFAULT_DTS_FILE_NAME)
+      : typeof merged.dts === 'string' && merged.dts.trim().length > 0
+        ? resolve(cwd, merged.dts.trim())
+        : null;
 
   const rawCustomCollections = {
     ...fileConfig.customCollections,
@@ -734,15 +733,19 @@ async function pruneFilePaths({
   return filePaths.length;
 }
 
-async function collectCustomCollectionRefs(customCollections: Record<string, string>): Promise<IconRef[]> {
-  const entries = Object.entries(customCollections);
+async function syncDtsFileAsync({
+  refs,
+  resolved,
+}: {
+  refs: readonly IconRef[];
+  resolved: ResolvedIconifyGenOptions;
+}): Promise<{ dtsPath?: string; dtsWritten?: boolean }> {
+  if (!resolved.dts) return {};
 
-  if (entries.length === 0) return [];
-
-  const refs: IconRef[] = [];
+  const customRefs: IconRef[] = [];
 
   await Promise.all(
-    entries.map(async ([set, dir]) => {
+    Object.entries(resolved.customCollections).map(async ([set, dir]) => {
       let dirEntries;
 
       try {
@@ -754,37 +757,18 @@ async function collectCustomCollectionRefs(customCollections: Record<string, str
       }
 
       for (const entry of dirEntries) {
-        if (!entry.isFile()) continue;
-
         const ext = extname(entry.name);
-
-        if (ext.toLowerCase() !== '.svg') continue;
-
         const name = basename(entry.name, ext).toLowerCase();
 
-        if (!name || !CUSTOM_ICON_NAME_RE.test(name)) continue;
-
-        refs.push({ set, name });
+        if (entry.isFile() && ext.toLowerCase() === '.svg' && CUSTOM_ICON_NAME_RE.test(name)) {
+          customRefs.push({ set, name });
+        }
       }
     }),
   );
 
-  return refs;
-}
-
-async function syncDtsFileAsync({
-  refs,
-  resolved,
-}: {
-  refs: readonly IconRef[];
-  resolved: ResolvedIconifyGenOptions;
-}): Promise<{ dtsPath?: string; dtsWritten?: boolean }> {
-  if (!resolved.dts) return {};
-
-  const customRefs = await collectCustomCollectionRefs(resolved.customCollections);
-  const allRefs = customRefs.length > 0 ? [...refs, ...customRefs] : refs;
   const contents = renderDtsFile({
-    refs: allRefs,
+    refs: customRefs.length > 0 ? [...refs, ...customRefs] : refs,
     prefix: resolved.prefix,
     header: resolved.header,
   });
@@ -998,17 +982,19 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       sourceFilesToScan.add(absPath);
     }
 
+    const noOpResult = (): GenerateIconsResult => ({
+      written: 0,
+      unchanged: iconRefCount.size,
+      pruned: 0,
+      fetched: 0,
+      total: iconRefCount.size,
+      outOfDate: false,
+      icons: getSortedIcons(),
+      ...(resolved.dts ? { dtsPath: resolved.dts, dtsWritten: false } : {}),
+    });
+
     if (sourceFilesToScan.size === 0 && customIconsToRefresh.size === 0 && !(customSvgChanged && resolved.dts)) {
-      return {
-        written: 0,
-        unchanged: iconRefCount.size,
-        pruned: 0,
-        fetched: 0,
-        total: iconRefCount.size,
-        outOfDate: false,
-        icons: getSortedIcons(),
-        ...(resolved.dts ? { dtsPath: resolved.dts, dtsWritten: false } : {}),
-      };
+      return noOpResult();
     }
 
     try {
@@ -1080,16 +1066,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       }
 
       if (toGenerateKeys.size === 0 && removedKeys.size === 0 && !(customSvgChanged && resolved.dts)) {
-        return {
-          written: 0,
-          unchanged: iconRefCount.size,
-          pruned: 0,
-          fetched: 0,
-          total: iconRefCount.size,
-          outOfDate: false,
-          icons: getSortedIcons(),
-          ...(resolved.dts ? { dtsPath: resolved.dts, dtsWritten: false } : {}),
-        };
+        return noOpResult();
       }
 
       let written = 0;

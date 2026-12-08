@@ -10,18 +10,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const DTS_EXTENSION_RE = /\.d\.[cm]?ts$/i;
+
 export function hasSourceExtension(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
+  if (DTS_EXTENSION_RE.test(fileName)) return false;
 
-  if (lower.endsWith('.d.ts') || lower.endsWith('.d.mts') || lower.endsWith('.d.cts')) {
-    return false;
-  }
+  const dot = fileName.lastIndexOf('.');
 
-  const dot = lower.lastIndexOf('.');
-
-  if (dot === -1) return false;
-
-  return SOURCE_EXTENSIONS.has(lower.slice(dot));
+  return dot !== -1 && SOURCE_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
 }
 
 export function buildImportPattern(prefix: string): RegExp {
