@@ -1131,14 +1131,39 @@ describe('JS/TS config files, defineConfig, live reload & transformSvg', () => {
     assert.equal(mjsResult.written, 1);
     assert.ok(readFileSync(join(root, 'src', 'icons', 'mdi', 'check.tsx'), 'utf8').startsWith('/* mjs-factory */'));
 
-    // Verify Node runtime executes CLI with both .mjs and .ts configs (using built dist/)
+    // Verify Node runtime executes CLI with .mjs (all Node versions) and .ts (Node >= 22.18 / 23.6+ default strip-types)
     const distCliPath = resolve(process.cwd(), 'dist', 'cli.js');
     const distIndexUrl = pathToFileURL(resolve(process.cwd(), 'dist', 'index.js')).href;
 
     if (existsSync(distCliPath)) {
-      const nodeRoot = createTempProject();
+      const nodeMjsRoot = createTempProject();
       writeFileSync(
-        join(nodeRoot, 'iconify-gen.config.ts'),
+        join(nodeMjsRoot, 'iconify-gen.config.mjs'),
+        `
+          import { defineConfig } from ${JSON.stringify(distIndexUrl)};
+          export default defineConfig({
+            transformSvg(svg) {
+              return svg.replace('<path ', '<path data-runtime="node-mjs" ');
+            },
+          });
+        `,
+      );
+      writeFileSync(join(nodeMjsRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+      const mjsCliOut = execFileSync('node', [distCliPath], { cwd: nodeMjsRoot, encoding: 'utf8' });
+      assert.ok(mjsCliOut.includes('1 written'));
+      assert.ok(readFileSync(join(nodeMjsRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8').includes('data-runtime="node-mjs"'));
+
+      const nodeVersion = execFileSync('node', ['-p', 'process.versions.node'], { encoding: 'utf8' }).trim();
+      const [nodeMajorStr, nodeMinorStr] = nodeVersion.split('.');
+      const nodeMajor = Number(nodeMajorStr);
+      const nodeMinor = Number(nodeMinorStr);
+      const nodeHasDefaultTs =
+        nodeMajor >= 24 || (nodeMajor === 23 && nodeMinor >= 6) || (nodeMajor === 22 && nodeMinor >= 18);
+
+      const nodeTsRoot = createTempProject();
+      writeFileSync(
+        join(nodeTsRoot, 'iconify-gen.config.ts'),
         `
           import { defineConfig } from ${JSON.stringify(distIndexUrl)};
           const tag: string = 'node-ts';
@@ -1149,33 +1174,48 @@ describe('JS/TS config files, defineConfig, live reload & transformSvg', () => {
           });
         `,
       );
-      writeFileSync(join(nodeRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+      writeFileSync(join(nodeTsRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
 
-      const cliOut = execFileSync('node', [distCliPath], { cwd: nodeRoot, encoding: 'utf8' });
-      assert.ok(cliOut.includes('1 written'));
-      assert.ok(readFileSync(join(nodeRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8').includes('data-runtime="node-ts"'));
+      const assertTsUnsupportedError = (error: unknown): boolean => {
+        const stderr = (error as { stderr?: string })?.stderr ?? '';
+        assert.match(stderr, /Cannot load TypeScript config "iconify-gen\.config\.ts" on Node/);
+        assert.match(stderr, /Node >= 22\.6/);
+        return true;
+      };
 
-      // Verify clear error message when Node cannot execute .ts directly (e.g. Node < 22.6 / strip-types disabled)
-      const distIndexPath = resolve(process.cwd(), 'dist', 'index.js');
-      assert.throws(
-        () => {
-          execFileSync(
-            'node',
-            [
-              '--no-experimental-strip-types',
-              '-e',
-              `import(${JSON.stringify(pathToFileURL(distIndexPath).href)}).then(m => m.loadConfigAsync(${JSON.stringify(nodeRoot)})).catch(e => { console.error(e.message); process.exit(2); })`,
-            ],
-            { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
-          );
-        },
-        (error: unknown) => {
-          const stderr = (error as { stderr?: string })?.stderr ?? '';
-          assert.match(stderr, /Cannot load TypeScript config "iconify-gen\.config\.ts" on Node/);
-          assert.match(stderr, /Node >= 22\.6/);
-          return true;
-        },
-      );
+      if (nodeHasDefaultTs) {
+        const tsCliOut = execFileSync('node', [distCliPath], { cwd: nodeTsRoot, encoding: 'utf8' });
+        assert.ok(tsCliOut.includes('1 written'));
+        assert.ok(readFileSync(join(nodeTsRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8').includes('data-runtime="node-ts"'));
+
+        // Verify clear error message when Node strip-types is disabled
+        assert.throws(
+          () => {
+            execFileSync(
+              'node',
+              [
+                '--no-experimental-strip-types',
+                '-e',
+                `import(${JSON.stringify(distIndexUrl)}).then(m => m.loadConfigAsync(${JSON.stringify(nodeTsRoot)})).catch(e => { console.error(e.message); process.exit(2); })`,
+              ],
+              { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+          },
+          assertTsUnsupportedError,
+        );
+      } else {
+        // On older Node versions (e.g. Node 20), running CLI with a .ts config reports the clear upgrade error directly
+        assert.throws(
+          () => {
+            execFileSync('node', [distCliPath], {
+              cwd: nodeTsRoot,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          },
+          assertTsUnsupportedError,
+        );
+      }
     }
   });
 
