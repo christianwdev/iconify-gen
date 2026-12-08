@@ -8,7 +8,7 @@ import {
   inspectIcons,
   watchIcons,
 } from './generator.js';
-import type { IconFormat, IconifyGenOptions, RenderMode } from './types.js';
+import type { IconFormat, IconifyGenOptions, RenderMode, SizeMode } from './types.js';
 
 const HELP = `iconify-gen — Zero-plugin static Iconify component generator
 
@@ -21,20 +21,24 @@ Commands:
   list                List used icons grouped by set with status, import counts, and disk sizes
 
 Options:
-  --src <dir>         Source directory to scan (repeatable, default: src)
-  --out <dir>         Output directory for generated icons (default: src/icons)
-  --prefix <prefix>   Import prefix to match (default: ~icons)
-  --format <tsx|jsx>  Output component format (default: tsx)
-  --raw               Use dangerouslySetInnerHTML instead of JSX SVG elements
-  --fetch             Fetch missing icon sets from api.iconify.design when not installed locally
-  --custom <set=dir>  Map a custom icon set prefix to a local SVG directory (repeatable)
-  --check             Verify generated icons are up to date without writing (CI mode)
-  --watch             Watch source directories and regenerate on changes
-  --stats             Show summary stats (per-set breakdown, footprint, largest icons, sync status)
-  --files             Show importing source file paths for each icon (with "list")
-  --json              Output machine-readable JSON (with "list" or "--stats")
-  --quiet             Suppress summary output
-  -h, --help          Show this help message
+  --src <dir>                Source directory to scan (repeatable, default: src)
+  --out <dir>                Output directory for generated icons (default: src/icons)
+  --prefix <prefix>          Import prefix to match (default: ~icons)
+  --format <tsx|jsx>         Output component format (default: tsx)
+  --raw                      Use dangerouslySetInnerHTML instead of JSX SVG elements
+  --scale <number>           Scale factor for icon dimensions in em (default: 1)
+  --size-mode <square|aspect> Dimension mode: square (1em x 1em) or aspect (preserve viewBox ratio)
+  --current-color            Normalize hardcoded fill/stroke colors in custom SVGs to currentColor
+  --forward-ref              Wrap generated components in React.forwardRef (for React 18)
+  --fetch                    Fetch missing icon sets from api.iconify.design when not installed locally
+  --custom <set=dir>         Map a custom icon set prefix to a local SVG directory (repeatable)
+  --check                    Verify generated icons are up to date without writing (CI mode)
+  --watch                    Watch source directories and regenerate on changes
+  --stats                    Show summary stats (per-set breakdown, footprint, largest icons, sync status)
+  --files                    Show importing source file paths for each icon (with "list")
+  --json                     Output machine-readable JSON (with "list" or "--stats")
+  --quiet                    Suppress summary output
+  -h, --help                 Show this help message
 `;
 
 async function main(): Promise<void> {
@@ -48,6 +52,10 @@ async function main(): Promise<void> {
         prefix: { type: 'string' },
         format: { type: 'string' },
         raw: { type: 'boolean', default: false },
+        scale: { type: 'string' },
+        'size-mode': { type: 'string' },
+        'current-color': { type: 'boolean', default: false },
+        'forward-ref': { type: 'boolean', default: false },
         fetch: { type: 'boolean', default: false },
         custom: { type: 'string', multiple: true },
         check: { type: 'boolean', default: false },
@@ -118,6 +126,26 @@ async function main(): Promise<void> {
   }
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
+
+  if (values.scale !== undefined) {
+    const parsedScale = Number(values.scale);
+    if (!Number.isFinite(parsedScale) || parsedScale <= 0) {
+      console.error(`Invalid --scale "${values.scale}". Expected a positive finite number.`);
+      process.exit(1);
+    }
+    options.scale = parsedScale;
+  }
+
+  if (values['size-mode'] !== undefined) {
+    if (values['size-mode'] !== 'square' && values['size-mode'] !== 'aspect') {
+      console.error(`Invalid --size-mode "${values['size-mode']}". Expected "square" or "aspect".`);
+      process.exit(1);
+    }
+    options.sizeMode = values['size-mode'] as SizeMode;
+  }
+
+  if (values['current-color']) options.currentColor = true;
+  if (values['forward-ref']) options.forwardRef = true;
 
   if (values.fetch) options.fetch = true;
 

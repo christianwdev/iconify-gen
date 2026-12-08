@@ -1,4 +1,9 @@
 export {
+  damerauLevenshteinDistance,
+  formatIconLocations,
+  suggestIconNames,
+} from './diagnostics.js';
+export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
   defineConfig,
@@ -26,15 +31,19 @@ export {
 export {
   convertSvgBodyToJsx,
   extractSvgIds,
+  normalizeSvgCurrentColor,
   scopeRawSvgIds,
   svgBodyToJsx,
 } from './svgToJsx.js';
 export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
+  CustomCollectionConfig,
+  DefaultSvgProps,
   GenerateIconsResult,
   IconDiskStatus,
   IconFormat,
   IconifyGenOptions,
+  IconLocation,
   IconRef,
   IconSetStats,
   IconSource,
@@ -43,7 +52,9 @@ export type {
   InspectIconsResult,
   InspectIconsTotals,
   RenderMode,
+  ResolvedCustomCollection,
   ResolvedIconifyGenOptions,
+  SizeMode,
   SvgTransform,
   SvgTransformContext,
   UnusedIconFile,

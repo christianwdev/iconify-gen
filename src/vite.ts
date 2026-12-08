@@ -32,7 +32,7 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
   const syncWatchedCustomDirs = () => {
     if (!activeServer?.watcher.add) return;
     const newDirs: string[] = [];
-    for (const dir of Object.values(syncer.getResolvedOptions().customCollections)) {
+    for (const { dir } of Object.values(syncer.getResolvedOptions().customCollections)) {
       if (watchedCustomDirs.has(dir)) continue;
       watchedCustomDirs.add(dir);
       newDirs.push(dir);
