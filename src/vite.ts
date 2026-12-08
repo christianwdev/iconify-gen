@@ -31,19 +31,9 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
 
   const syncWatchedCustomDirs = () => {
     if (!activeServer?.watcher.add) return;
-
-    const newDirs: string[] = [];
-
-    for (const dir of Object.values(syncer.getResolvedOptions().customCollections)) {
-      if (!watchedCustomDirs.has(dir)) {
-        watchedCustomDirs.add(dir);
-        newDirs.push(dir);
-      }
-    }
-
-    if (newDirs.length > 0) {
-      activeServer.watcher.add(newDirs);
-    }
+    const newDirs = Object.values(syncer.getResolvedOptions().customCollections).filter(d => !watchedCustomDirs.has(d));
+    newDirs.forEach(d => watchedCustomDirs.add(d));
+    if (newDirs.length > 0) activeServer.watcher.add(newDirs);
   };
 
   const flush = async (): Promise<void> => {
