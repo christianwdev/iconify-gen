@@ -2,9 +2,15 @@ export type IconFormat = 'tsx' | 'jsx';
 
 export type RenderMode = 'jsx' | 'raw';
 
+export type IconLocation = {
+  file: string;
+  line: number;
+};
+
 export type IconRef = {
   set: string;
   name: string;
+  locations?: IconLocation[];
 };
 
 export type IconifyGenOptions = {
