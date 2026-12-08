@@ -8,7 +8,13 @@ export {
 } from './generator.js';
 export { renderIconFile, toComponentName } from './render.js';
 export { scanIconImports, stripJsComments } from './scan.js';
-export { svgBodyToJsx } from './svgToJsx.js';
+export {
+  convertSvgBodyToJsx,
+  extractSvgIds,
+  scopeRawSvgIds,
+  svgBodyToJsx,
+} from './svgToJsx.js';
+export type { SvgToJsxOptions, SvgToJsxResult } from './svgToJsx.js';
 export type {
   GenerateIconsResult,
   IconFormat,

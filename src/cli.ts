@@ -14,13 +14,15 @@ Options:
   --prefix <prefix>   Import prefix to match (default: ~icons)
   --format <tsx|jsx>  Output component format (default: tsx)
   --raw               Use dangerouslySetInnerHTML instead of JSX SVG elements
+  --fetch             Fetch missing icon sets from api.iconify.design when not installed locally
+  --custom <set=dir>  Map a custom icon set prefix to a local SVG directory (repeatable)
   --check             Verify generated icons are up to date without writing (CI mode)
   --watch             Watch source directories and regenerate on changes
   --quiet             Suppress summary output
   -h, --help          Show this help message
 `;
 
-function main(): void {
+async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       src: { type: 'string', multiple: true },
@@ -28,6 +30,8 @@ function main(): void {
       prefix: { type: 'string' },
       format: { type: 'string' },
       raw: { type: 'boolean', default: false },
+      fetch: { type: 'boolean', default: false },
+      custom: { type: 'string', multiple: true },
       check: { type: 'boolean', default: false },
       watch: { type: 'boolean', default: false },
       quiet: { type: 'boolean', default: false },
@@ -63,6 +67,27 @@ function main(): void {
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
 
+  if (values.fetch) options.fetch = true;
+
+  if (values.custom && values.custom.length > 0) {
+    const customCollections: Record<string, string> = {};
+
+    for (const entry of values.custom) {
+      const eq = entry.indexOf('=');
+      const set = eq === -1 ? '' : entry.slice(0, eq).trim();
+      const dir = eq === -1 ? '' : entry.slice(eq + 1).trim();
+
+      if (!set || !dir) {
+        console.error(`Invalid --custom "${entry}". Expected "<set>=<dir>" (e.g. brand=./src/assets/svg).`);
+        process.exit(1);
+      }
+
+      customCollections[set] = dir;
+    }
+
+    options.customCollections = customCollections;
+  }
+
   if (values.watch) {
     const handle = watchIcons({
       ...options,
@@ -91,7 +116,7 @@ function main(): void {
   }
 
   try {
-    const result = generateIcons({ ...options, check: values.check });
+    const result = await generateIcons({ ...options, check: values.check });
 
     if (values.check && result.outOfDate) {
       console.error(
@@ -108,4 +133,4 @@ function main(): void {
   }
 }
 
-main();
+void main();

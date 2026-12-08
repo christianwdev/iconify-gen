@@ -2,12 +2,14 @@
 
 Zero-plugin static Iconify component generator for React, Next.js (Turbopack & Webpack), Vite, and Bun.
 
-Import icons directly from `~icons/<set>/<name>` just like `unplugin-icons`, without bundler virtual modules or runtime network fetches. `iconify-gen` scans your source files, generates clean, typed static `.tsx` or `.jsx` components on disk from `@iconify-json/*`, auto-prunes unused icons, and verifies everything in CI.
+Import icons directly from `~icons/<set>/<name>` just like `unplugin-icons`, without bundler virtual modules or runtime network fetches. `iconify-gen` scans your source files, generates clean, typed static `.tsx` or `.jsx` components on disk from `@iconify-json/*`, local SVG directories, or optional one-time Iconify API fetches, auto-prunes unused icons, and verifies everything in CI.
 
 ## Why?
 
 - **Works everywhere:** Next.js Turbopack, Webpack, Vite, Bun, Node, Storybook, and test runners—no bundler virtual-module hacks.
-- **Zero runtime overhead:** Plain static React components with real JSX SVG elements (no `dangerouslySetInnerHTML` by default, no CDN requests).
+- **Zero runtime overhead:** Plain static React components with real JSX SVG elements (no `dangerouslySetInnerHTML` by default, zero hooks for plain icons).
+- **Safe SVG ID scoping:** Icons that define `<linearGradient>`, `<clipPath>`, `<mask>`, or other SVG `id="..."` attributes automatically scope IDs and `url(#...)` / `href="#..."` / `xlinkHref="#..."` references with React's `useId()` to prevent DOM collisions—plain icons stay hook-free.
+- **Custom local SVGs & optional API fallback:** Map local `.svg` directories via `customCollections`, or enable `fetch: true` (`--fetch`) to fetch missing icon sets once from `api.iconify.design` and stay 100% offline thereafter.
 - **Auto-pruned & CI-checked:** Removed icon imports are automatically deleted; `--check` fails CI if generated icons drift.
 - **Auto-sync in dev:** Drop-in Next.js config wrapper (`iconify-gen/next`), Vite plugin (`iconify-gen/vite`), or `--watch` CLI.
 
@@ -41,6 +43,40 @@ export function Nav() {
 }
 ```
 
+## Optional Iconify API fallback (`--fetch`)
+
+Don't want to install `@iconify-json/*` packages upfront? Enable `fetch: true` (or pass `--fetch`):
+
+```bash
+npx iconify-gen --fetch
+```
+
+- Local `@iconify-json/*` packages **always take priority** when installed.
+- When a referenced set is not installed locally, `iconify-gen` batches the missing icons per set from `https://api.iconify.design/<set>.json?icons=<names>` and writes the static components to disk.
+- Once generated on disk, subsequent runs (including CI `--check`) stay **100% offline** with zero network requests for already-generated icons.
+
+## Custom local SVG collections (`customCollections`)
+
+Map any prefix to a local directory of `.svg` files so your own brand marks and illustrations go through the exact same scan, JSX emit, `useId()` scoping, and prune pipeline:
+
+```json
+{
+  "customCollections": {
+    "brand": "./src/assets/svg"
+  }
+}
+```
+
+```tsx
+import BrandLogo from '~icons/brand/logo';
+
+export function Header() {
+  return <BrandLogo className="h-8 w-8" />;
+}
+```
+
+You can also pass custom collections on the CLI with `--custom brand=./src/assets/svg`.
+
 ## Framework auto-sync
 
 ### Next.js (Turbopack & Webpack)
@@ -48,12 +84,20 @@ export function Nav() {
 ```ts
 import { withIconifyGen } from 'iconify-gen/next';
 
-export default withIconifyGen({
-  // your Next.js config
-});
+export default withIconifyGen(
+  {
+    // your Next.js config
+  },
+  {
+    fetch: false,
+    customCollections: {
+      brand: './src/assets/svg',
+    },
+  },
+);
 ```
 
-Runs automatically on `next dev` and `next build`, and watches for new or removed icon imports during dev without touching bundler loaders.
+Runs automatically on `next dev` and `next build`, and watches for new or removed icon imports (and custom SVG changes) during dev without touching bundler loaders.
 
 ### Vite
 
@@ -63,7 +107,14 @@ import iconifyGen from 'iconify-gen/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [react(), iconifyGen()],
+  plugins: [
+    react(),
+    iconifyGen({
+      customCollections: {
+        brand: './src/assets/svg',
+      },
+    }),
+  ],
 });
 ```
 
@@ -72,6 +123,12 @@ export default defineConfig({
 ```bash
 # Generate and prune icons once
 npx iconify-gen
+
+# Fetch missing sets from api.iconify.design when not installed locally
+npx iconify-gen --fetch
+
+# Map local SVG directories
+npx iconify-gen --custom brand=./src/assets/svg
 
 # Watch for changes
 npx iconify-gen --watch
@@ -90,7 +147,11 @@ Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, r
   "outDir": "src/icons",
   "prefix": "~icons",
   "format": "tsx",
-  "renderMode": "jsx"
+  "renderMode": "jsx",
+  "fetch": false,
+  "customCollections": {
+    "brand": "./src/assets/svg"
+  }
 }
 ```
 
@@ -101,6 +162,8 @@ Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, r
 | `prefix` | `"~icons"` | Import path prefix to scan |
 | `format` | `"tsx"` | Output format (`"tsx"` with `SVGProps<SVGSVGElement>` or `"jsx"`) |
 | `renderMode` | `"jsx"` | `"jsx"` for real JSX SVG elements, or `"raw"` for `dangerouslySetInnerHTML` |
+| `fetch` | `false` | Fetch missing icon sets from `api.iconify.design` when not installed locally |
+| `customCollections` | `{}` | Map custom set prefixes to local directories of `.svg` files |
 | `check` | `false` | Check for missing/changed/unused icons without writing |
 
 ## License
