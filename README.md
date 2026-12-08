@@ -139,7 +139,60 @@ npx iconify-gen --check
 
 ## Configuration
 
-Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, real JSX SVG elements). You can customize via CLI flags, plugin options, `iconify-gen.config.json`, or `"iconifyGen"` in `package.json`:
+Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, real JSX SVG elements). You can customize via CLI flags, plugin options, a config file, or `"iconifyGen"` in `package.json`.
+
+Config files are resolved from `cwd` in this order:
+
+1. `iconify-gen.config.ts` / `iconify-gen.config.mts` (Bun or Node >= 22.6 with native type stripping)
+2. `iconify-gen.config.mjs` / `iconify-gen.config.js` / `iconify-gen.config.cjs`
+3. `iconify-gen.config.json`
+4. `package.json` (`"iconifyGen"` field)
+
+Edits to any `iconify-gen.config.*` file are automatically reloaded with cache-busting during `--watch` and dev-server runs.
+
+### TypeScript / JS config with `defineConfig` & `transformSvg`
+
+Use `defineConfig` in `iconify-gen.config.ts` (or `iconify-gen.config.mjs`) for full autocompletion and programmatic hooks like `transformSvg`:
+
+```ts
+import { defineConfig } from 'iconify-gen';
+
+export default defineConfig({
+  src: 'src',
+  outDir: 'src/icons',
+  prefix: '~icons',
+  format: 'tsx',
+  renderMode: 'jsx',
+  fetch: false,
+  customCollections: {
+    brand: './src/assets/svg',
+  },
+  transformSvg(svg, { set, name, source }) {
+    // Runs on the SVG body before JSX conversion and SVG ID scoping
+    // Supports both sync and async functions
+    return svg
+      .replace(/<title>[\s\S]*?<\/title>/g, '')
+      .replaceAll('fill="#000"', 'fill="currentColor"');
+  },
+});
+```
+
+Or use `iconify-gen.config.mjs` on any Node >= 20 version:
+
+```js
+import { defineConfig } from 'iconify-gen';
+
+export default defineConfig({
+  customCollections: {
+    brand: './src/assets/svg',
+  },
+  async transformSvg(svg, { source }) {
+    return source === 'custom' ? svg.replaceAll('fill="#000"', 'fill="currentColor"') : svg;
+  },
+});
+```
+
+JSON configs (`iconify-gen.config.json` or `"iconifyGen"` in `package.json`) continue to work as before:
 
 ```json
 {
@@ -164,6 +217,7 @@ Zero config is required (`src` → `src/icons`, prefix `~icons`, format `tsx`, r
 | `renderMode` | `"jsx"` | `"jsx"` for real JSX SVG elements, or `"raw"` for `dangerouslySetInnerHTML` |
 | `fetch` | `false` | Fetch missing icon sets from `api.iconify.design` when not installed locally |
 | `customCollections` | `{}` | Map custom set prefixes to local directories of `.svg` files |
+| `transformSvg` | `undefined` | `(svg, { set, name, source }) => string \| Promise<string>` hook run on the SVG body before JSX emit (`source` is `'local' \| 'fetch' \| 'custom'`) |
 | `check` | `false` | Check for missing/changed/unused icons without writing |
 
 ## License

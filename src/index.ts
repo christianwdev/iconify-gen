@@ -1,10 +1,13 @@
 export {
   createIncrementalSyncer,
   DEFAULT_HEADER,
+  defineConfig,
   formatSummary,
   generateIcons,
   loadConfig,
+  loadConfigAsync,
   resolveOptions,
+  resolveOptionsAsync,
   watchIcons,
 } from './generator.js';
 export type { IncrementalIconSyncer } from './generator.js';
@@ -28,8 +31,11 @@ export type {
   IconFormat,
   IconifyGenOptions,
   IconRef,
+  IconSource,
   RenderMode,
   ResolvedIconifyGenOptions,
+  SvgTransform,
+  SvgTransformContext,
   WatchIconsHandle,
   WatchIconsOptions,
 } from './types.js';
