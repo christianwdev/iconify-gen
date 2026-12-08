@@ -387,7 +387,13 @@ export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; 
   };
 }
 
-function normalizePaintValue(rawValue: string, allowImportant = false): string | null {
+function normalizePaintValue({
+  rawValue,
+  allowImportant = false,
+}: {
+  rawValue: string;
+  allowImportant?: boolean;
+}): string | null {
   const trimmed = rawValue.trim();
   const important = allowImportant ? (IMPORTANT_SUFFIX_REGEX.exec(trimmed)?.[0] ?? '') : '';
   const color = important ? trimmed.slice(0, -important.length).trim() : trimmed;
@@ -406,7 +412,7 @@ function normalizeCssPaint(cssContent: string): string {
   return cssContent.replace(
     CSS_PAINT_DECL_REGEX,
     (full, prefix: string, prop: string, colon: string, rawVal: string) => {
-      const next = normalizePaintValue(rawVal, true);
+      const next = normalizePaintValue({ rawValue: rawVal, allowImportant: true });
 
       return next ? `${prefix}${prop}${colon}${next}${/\s*$/.exec(rawVal)?.[0] ?? ''}` : full;
     },
@@ -435,7 +441,7 @@ export function normalizeSvgCurrentColor(body: string): string {
         const value = dq ?? sq ?? '';
 
         if (name === 'fill' || name === 'stroke') {
-          const next = normalizePaintValue(value);
+          const next = normalizePaintValue({ rawValue: value });
 
           return next ? ` ${name}=${quote}${next}${quote}` : attrMatch;
         }

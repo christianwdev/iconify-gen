@@ -60,7 +60,15 @@ export function toComponentName(iconName: string): string {
   return pascal;
 }
 
-function buildReactImport(format: IconFormat, hasIds: boolean, forwardRef: boolean): string {
+function buildReactImport({
+  format,
+  hasIds,
+  forwardRef,
+}: {
+  format: IconFormat;
+  hasIds: boolean;
+  forwardRef: boolean;
+}): string {
   const specifiers = [
     ...(forwardRef ? ['forwardRef'] : []),
     ...(hasIds ? ['useId'] : []),
@@ -76,7 +84,7 @@ function buildReactImport(format: IconFormat, hasIds: boolean, forwardRef: boole
   return `import { ${specifiers.join(', ')} } from 'react';\n\n`;
 }
 
-function formatSvgProp(name: string, value: string | number | boolean): string {
+function formatSvgProp({ name, value }: { name: string; value: string | number | boolean }): string {
   if (!VALID_JSX_ATTR_NAME.test(name) || DISALLOWED_DEFAULT_PROPS.has(name)) {
     throw new Error(`Invalid defaultProps attribute name "${name}".`);
   }
@@ -121,7 +129,7 @@ export function renderIconFile({
       height,
       viewBox,
       ...defaultProps,
-    }).map(([name, value]) => formatSvgProp(name, value)),
+    }).map(([name, value]) => formatSvgProp({ name, value })),
     '{...props}',
     ...(forwardRef ? ['ref={ref}'] : []),
   ];
@@ -140,7 +148,7 @@ export function renderIconFile({
     jsxElement = `    <svg ${svgAttrs.join(' ')}>\n      ${converted.jsx}\n    </svg>`;
   }
 
-  const reactImport = buildReactImport(format, hasIds, forwardRef);
+  const reactImport = buildReactImport({ format, hasIds, forwardRef });
   const idHook = hasIds ? '  const id = useId();\n\n' : '';
   const opening = forwardRef
     ? `const ${component} = forwardRef${format === 'tsx' ? '<SVGSVGElement, SVGProps<SVGSVGElement>>' : ''}((props, ref) => {`
