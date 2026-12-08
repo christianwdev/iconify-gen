@@ -77,12 +77,10 @@ async function main(): Promise<void> {
 
   if (values.scale !== undefined) {
     const parsedScale = Number(values.scale);
-
     if (!Number.isFinite(parsedScale) || parsedScale <= 0) {
       console.error(`Invalid --scale "${values.scale}". Expected a positive finite number.`);
       process.exit(1);
     }
-
     options.scale = parsedScale;
   }
 
@@ -91,12 +89,10 @@ async function main(): Promise<void> {
       console.error(`Invalid --size-mode "${values['size-mode']}". Expected "square" or "aspect".`);
       process.exit(1);
     }
-
     options.sizeMode = values['size-mode'] as SizeMode;
   }
 
   if (values['current-color']) options.currentColor = true;
-
   if (values['forward-ref']) options.forwardRef = true;
 
   if (values.fetch) options.fetch = true;

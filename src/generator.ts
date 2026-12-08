@@ -131,10 +131,10 @@ function parseOptionsRecord(raw: unknown): IconifyGenOptions {
       if (typeof value === 'string') {
         customCollections[key] = value;
       } else if (isObjectRecord(value) && typeof value.dir === 'string') {
-        customCollections[key] =
-          typeof value.currentColor === 'boolean'
-            ? { dir: value.dir, currentColor: value.currentColor }
-            : { dir: value.dir };
+        customCollections[key] = {
+          dir: value.dir,
+          ...(typeof value.currentColor === 'boolean' ? { currentColor: value.currentColor } : {}),
+        };
       }
     }
 
@@ -235,20 +235,12 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
 
   for (const [key, entry] of Object.entries(rawCustomCollections)) {
     const normalizedSet = key.trim().toLowerCase();
+    const dir = typeof entry === 'string' ? entry : entry?.dir;
 
-    if (!normalizedSet || !entry) continue;
-
-    if (typeof entry === 'string') {
-      if (entry) {
-        customCollections[normalizedSet] = {
-          dir: resolve(cwd, entry),
-          currentColor,
-        };
-      }
-    } else if (entry.dir) {
+    if (normalizedSet && dir) {
       customCollections[normalizedSet] = {
-        dir: resolve(cwd, entry.dir),
-        currentColor: entry.currentColor ?? currentColor,
+        dir: resolve(cwd, dir),
+        currentColor: typeof entry === 'string' ? currentColor : (entry.currentColor ?? currentColor),
       };
     }
   }
@@ -431,14 +423,7 @@ async function loadCustomSvgIcon({
     );
   }
 
-  if (currentColor) {
-    return {
-      ...data,
-      body: normalizeSvgCurrentColor(data.body),
-    };
-  }
-
-  return data;
+  return currentColor ? { ...data, body: normalizeSvgCurrentColor(data.body) } : data;
 }
 
 function chunkIconNames(names: string[]): string[][] {
@@ -619,10 +604,6 @@ async function removeEmptyDirsAsync(dir: string, stopAt: string): Promise<void> 
   await removeEmptyDirsAsync(dirname(absDir), absStop);
 }
 
-function formatScaleEm(scale: number): string {
-  return `${Number(scale.toFixed(6))}em`;
-}
-
 async function writeRenderedIconAsync({
   ref,
   data,
@@ -636,11 +617,8 @@ async function writeRenderedIconAsync({
   resolved: ResolvedIconifyGenOptions;
   ensuredDirs: Set<string>;
 }): Promise<'written' | 'unchanged'> {
-  const heightEm = formatScaleEm(resolved.scale);
-  const svg =
-    resolved.sizeMode === 'aspect'
-      ? iconToSVG(data, { height: heightEm })
-      : iconToSVG(data, { width: heightEm, height: heightEm });
+  const heightEm = `${Number(resolved.scale.toFixed(6))}em`;
+  const svg = iconToSVG(data, resolved.sizeMode === 'aspect' ? { height: heightEm } : { width: heightEm, height: heightEm });
   const viewBox = svg.attributes.viewBox || '0 0 24 24';
   const width = svg.attributes.width ?? heightEm;
   const height = svg.attributes.height ?? heightEm;

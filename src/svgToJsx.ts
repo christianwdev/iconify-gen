@@ -387,143 +387,73 @@ export function scopeRawSvgIds(body: string, idVar = 'id'): { htmlExpr: string; 
   };
 }
 
-function normalizePaintValue(rawValue: string, allowImportant = false): { value: string; changed: boolean } {
+function normalizePaintValue(rawValue: string, allowImportant = false): string | null {
   const trimmed = rawValue.trim();
+  const important = allowImportant ? (IMPORTANT_SUFFIX_REGEX.exec(trimmed)?.[0] ?? '') : '';
+  const color = important ? trimmed.slice(0, -important.length).trim() : trimmed;
+  const lower = color.toLowerCase();
 
-  if (!trimmed) return { value: rawValue, changed: false };
-
-  let importantSuffix = '';
-  let colorPart = trimmed;
-
-  if (allowImportant) {
-    const importantMatch = IMPORTANT_SUFFIX_REGEX.exec(trimmed);
-
-    if (importantMatch) {
-      importantSuffix = importantMatch[0];
-      colorPart = trimmed.slice(0, importantMatch.index).trim();
-    }
+  if (!color || PRESERVED_PAINT_KEYWORDS.has(lower) || lower.startsWith('url(') || lower.startsWith('var(')) {
+    return null;
   }
 
-  const lower = colorPart.toLowerCase();
-
-  if (
-    !colorPart ||
-    PRESERVED_PAINT_KEYWORDS.has(lower) ||
-    lower.startsWith('url(') ||
-    lower.startsWith('var(')
-  ) {
-    return { value: rawValue, changed: false };
-  }
-
-  if (HEX_COLOR_REGEX.test(colorPart) || FUNC_COLOR_REGEX.test(colorPart) || NAMED_COLOR_REGEX.test(colorPart)) {
-    return { value: `currentColor${importantSuffix}`, changed: true };
-  }
-
-  return { value: rawValue, changed: false };
-}
-
-function normalizeInlineStylePaint(rawStyle: string): string {
-  return rawStyle
-    .split(';')
-    .map(declaration => {
-      const colon = declaration.indexOf(':');
-
-      if (colon === -1) return declaration;
-
-      const rawProp = declaration.slice(0, colon);
-      const prop = rawProp.trim().toLowerCase();
-
-      if (prop !== 'fill' && prop !== 'stroke') return declaration;
-
-      const rawVal = declaration.slice(colon + 1);
-      const leadingSpace = /^\s*/.exec(rawVal)?.[0] ?? '';
-      const trailingSpace = /\s*$/.exec(rawVal)?.[0] ?? '';
-      const normalized = normalizePaintValue(rawVal, true);
-
-      if (!normalized.changed) return declaration;
-
-      return `${rawProp}:${leadingSpace}${normalized.value}${trailingSpace}`;
-    })
-    .join(';');
+  return HEX_COLOR_REGEX.test(color) || FUNC_COLOR_REGEX.test(color) || NAMED_COLOR_REGEX.test(color)
+    ? `currentColor${important}`
+    : null;
 }
 
 function normalizeCssPaint(cssContent: string): string {
   return cssContent.replace(
     CSS_PAINT_DECL_REGEX,
     (full, prefix: string, prop: string, colon: string, rawVal: string) => {
-      const trailingSpace = /\s*$/.exec(rawVal)?.[0] ?? '';
-      const normalized = normalizePaintValue(rawVal, true);
+      const next = normalizePaintValue(rawVal, true);
 
-      if (!normalized.changed) return full;
-
-      return `${prefix}${prop}${colon}${normalized.value}${trailingSpace}`;
+      return next ? `${prefix}${prop}${colon}${next}${/\s*$/.exec(rawVal)?.[0] ?? ''}` : full;
     },
   );
 }
 
 export function normalizeSvgCurrentColor(body: string): string {
-  const commentPlaceholders: string[] = [];
-  const withoutComments = body.includes('<!--')
-    ? body.replace(COMMENT_REGEX, match => {
-        const placeholder = `__ICONIFY_GEN_CC_COMMENT_${commentPlaceholders.length}__`;
-        commentPlaceholders.push(match);
+  const placeholders: string[] = [];
+  const stash = (value: string) => `__ICONIFY_GEN_CC_${placeholders.push(value) - 1}__`;
 
-        return placeholder;
-      })
-    : body;
+  let work = body.includes('<!--') ? body.replace(COMMENT_REGEX, stash) : body;
 
-  const stylePlaceholders: string[] = [];
-  const hasStyleTag = withoutComments.includes('<style') || withoutComments.includes('<STYLE');
-  const withoutStyles = hasStyleTag
-    ? withoutComments.replace(STYLE_TAG_REGEX, (_full, rawAttrs: string | undefined, cssContent: string) => {
-        const placeholder = `__ICONIFY_GEN_CC_STYLE_${stylePlaceholders.length}__`;
-        stylePlaceholders.push(`<style${rawAttrs ?? ''}>${normalizeCssPaint(cssContent)}</style>`);
+  if (work.includes('<style') || work.includes('<STYLE')) {
+    work = work.replace(STYLE_TAG_REGEX, (_full, attrs: string | undefined, css: string) =>
+      stash(`<style${attrs ?? ''}>${normalizeCssPaint(css)}</style>`),
+    );
+  }
 
-        return placeholder;
-      })
-    : withoutComments;
+  work = work.replace(TAG_REGEX, (full, tag: string, rawAttrs: string | undefined, closing: string) => {
+    if (!rawAttrs) return full;
 
-  const normalizedTags = withoutStyles.replace(
-    TAG_REGEX,
-    (_full, tag: string, rawAttrs: string | undefined, closing: string) => {
-      if (!rawAttrs) return `<${tag}${closing}>`;
+    const attrs = rawAttrs.replace(
+      ATTR_REGEX,
+      (attrMatch, name: string, dq: string | undefined, sq: string | undefined) => {
+        const quote = dq !== undefined ? '"' : "'";
+        const value = dq ?? sq ?? '';
 
-      const normalizedAttrs = rawAttrs.replace(
-        ATTR_REGEX,
-        (attrMatch, attrName: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
-          const quote = doubleQuoted !== undefined ? '"' : "'";
-          const value = doubleQuoted ?? singleQuoted ?? '';
+        if (name === 'fill' || name === 'stroke') {
+          const next = normalizePaintValue(value);
 
-          if (attrName === 'fill' || attrName === 'stroke') {
-            const normalized = normalizePaintValue(value);
+          return next ? ` ${name}=${quote}${next}${quote}` : attrMatch;
+        }
 
-            return normalized.changed ? ` ${attrName}=${quote}${normalized.value}${quote}` : attrMatch;
-          }
+        if (name === 'style') {
+          const next = normalizeCssPaint(value);
 
-          if (attrName === 'style') {
-            const normalized = normalizeInlineStylePaint(value);
+          return next !== value ? ` style=${quote}${next}${quote}` : attrMatch;
+        }
 
-            return normalized !== value ? ` style=${quote}${normalized}${quote}` : attrMatch;
-          }
+        return attrMatch;
+      },
+    );
 
-          return attrMatch;
-        },
-      );
+    return `<${tag}${attrs}${closing}>`;
+  });
 
-      return `<${tag}${normalizedAttrs}${closing}>`;
-    },
-  );
-
-  const restoredStyles =
-    stylePlaceholders.length === 0
-      ? normalizedTags
-      : normalizedTags.replace(/__ICONIFY_GEN_CC_STYLE_(\d+)__/g, (_match, index: string) => {
-          return stylePlaceholders[Number(index)] ?? '';
-        });
-
-  return commentPlaceholders.length === 0
-    ? restoredStyles
-    : restoredStyles.replace(/__ICONIFY_GEN_CC_COMMENT_(\d+)__/g, (_match, index: string) => {
-        return commentPlaceholders[Number(index)] ?? '';
-      });
+  return placeholders.length === 0
+    ? work
+    : work.replace(/__ICONIFY_GEN_CC_(\d+)__/g, (_match, index: string) => placeholders[Number(index)] ?? '');
 }
