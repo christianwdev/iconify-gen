@@ -43,13 +43,29 @@ function escapeTemplateLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
 }
 
-function formatStaticAttr(attrName: string, value: string, framework: IconFramework): string {
+function formatStaticAttr({
+  attrName,
+  value,
+  framework,
+}: {
+  attrName: string;
+  value: string;
+  framework: IconFramework;
+}): string {
   return framework === 'vue' || framework === 'svelte'
     ? ` ${attrName}="${value.replace(/"/g, '&quot;')}"`
     : ` ${attrName}=${JSON.stringify(value)}`;
 }
 
-function formatDynamicAttr(attrName: string, expr: string, framework: IconFramework): string {
+function formatDynamicAttr({
+  attrName,
+  expr,
+  framework,
+}: {
+  attrName: string;
+  expr: string;
+  framework: IconFramework;
+}): string {
   return framework === 'vue' ? ` :${attrName}="${expr.replace(/"/g, '\\u0022')}"` : ` ${attrName}={${expr}}`;
 }
 
@@ -167,12 +183,17 @@ function convertStyleAttribute(rawStyle: string, definedIds: Set<string>, idVar:
   return ` style={{ ${entries.join(', ')} }}`;
 }
 
-function convertAttributesToJsx(
-  rawAttrs: string,
-  definedIds: Set<string>,
-  idVar: string,
-  framework: IconFramework,
-): string {
+function convertAttributesToJsx({
+  rawAttrs,
+  definedIds,
+  idVar,
+  framework,
+}: {
+  rawAttrs: string;
+  definedIds: Set<string>;
+  idVar: string;
+  framework: IconFramework;
+}): string {
   const nativeAttrs = framework !== 'react' && framework !== 'preact';
 
   return rawAttrs.replace(
@@ -189,25 +210,33 @@ function convertAttributesToJsx(
           const rewritten = rewriteUrlRefsToTemplate(value, definedIds, idVar);
 
           if (rewritten.changed) {
-            return formatDynamicAttr('style', rewritten.template, framework);
+            return formatDynamicAttr({ attrName: 'style', expr: rewritten.template, framework });
           }
         }
 
-        return formatStaticAttr('style', value, framework);
+        return formatStaticAttr({ attrName: 'style', value, framework });
       }
 
       const outAttrName = nativeAttrs ? attrName : convertSvgAttributeName(attrName);
 
       if (definedIds.size > 0) {
         if (attrName === 'id' && definedIds.has(value)) {
-          return formatDynamicAttr(outAttrName, `\`\${${idVar}}-${escapeTemplateLiteral(value)}\``, framework);
+          return formatDynamicAttr({
+            attrName: outAttrName,
+            expr: `\`\${${idVar}}-${escapeTemplateLiteral(value)}\``,
+            framework,
+          });
         }
 
         if ((attrName === 'href' || attrName === 'xlink:href') && value.startsWith('#')) {
           const refId = value.slice(1);
 
           if (definedIds.has(refId)) {
-            return formatDynamicAttr(outAttrName, `\`#\${${idVar}}-${escapeTemplateLiteral(refId)}\``, framework);
+            return formatDynamicAttr({
+              attrName: outAttrName,
+              expr: `\`#\${${idVar}}-${escapeTemplateLiteral(refId)}\``,
+              framework,
+            });
           }
         }
 
@@ -215,12 +244,12 @@ function convertAttributesToJsx(
           const rewritten = rewriteUrlRefsToTemplate(value, definedIds, idVar);
 
           if (rewritten.changed) {
-            return formatDynamicAttr(outAttrName, rewritten.template, framework);
+            return formatDynamicAttr({ attrName: outAttrName, expr: rewritten.template, framework });
           }
         }
       }
 
-      return formatStaticAttr(outAttrName, value, framework);
+      return formatStaticAttr({ attrName: outAttrName, value, framework });
     },
   );
 }
@@ -239,7 +268,9 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
     ? withoutComments.replace(
         STYLE_TAG_REGEX,
         (_full, rawAttrs: string | undefined, cssContent: string) => {
-          const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar, framework) : '';
+          const convertedAttrs = rawAttrs
+            ? convertAttributesToJsx({ rawAttrs, definedIds, idVar, framework })
+            : '';
           const rewritten =
             definedIds.size > 0 && cssContent.includes('url(')
               ? rewriteUrlRefsToTemplate(cssContent, definedIds, idVar)
@@ -268,7 +299,7 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
     (_full, tag: string, rawAttrs: string | undefined, closing: string) => {
       if (!rawAttrs) return `<${tag}${closing}>`;
 
-      const convertedAttrs = convertAttributesToJsx(rawAttrs, definedIds, idVar, framework);
+      const convertedAttrs = convertAttributesToJsx({ rawAttrs, definedIds, idVar, framework });
 
       return `<${tag}${convertedAttrs}${closing}>`;
     },

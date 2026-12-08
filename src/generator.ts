@@ -80,7 +80,7 @@ function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-function hasGeneratedHeader(contents: string, header: string): boolean {
+function hasGeneratedHeader({ contents, header }: { contents: string; header: string }): boolean {
   return (
     contents.startsWith(header) ||
     (header === DEFAULT_HEADER && contents.startsWith(DEFAULT_HTML_HEADER)) ||
@@ -506,7 +506,7 @@ async function listUnusedGeneratedIconFiles({
   await mapWithConcurrency(candidateFiles, IO_CONCURRENCY, async filePath => {
     const contents = await readTextIfExists(filePath);
 
-    if (contents !== null && hasGeneratedHeader(contents, header)) {
+    if (contents !== null && hasGeneratedHeader({ contents, header })) {
       unused.push(filePath);
     }
   });
@@ -607,7 +607,7 @@ async function generateTargetRefs({
   refs: IconRef[];
   resolved: ResolvedIconifyGenOptions;
 }): Promise<{ written: number; unchanged: number; fetched: number; keepPaths: Set<string> }> {
-  const extension = getIconFileExtension(resolved.framework, resolved.format);
+  const extension = getIconFileExtension({ framework: resolved.framework, format: resolved.format });
   const keepPaths = new Set<string>();
   const setsNeedingLocalLookup = new Set<string>();
 
@@ -1025,7 +1025,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
       let pruned = 0;
 
       if (removedKeys.size > 0) {
-        const extension = getIconFileExtension(resolved.framework, resolved.format);
+        const extension = getIconFileExtension({ framework: resolved.framework, format: resolved.format });
         const filesToPrune: string[] = [];
 
         await mapWithConcurrency([...removedKeys], IO_CONCURRENCY, async key => {
@@ -1033,7 +1033,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
           const filePath = join(resolved.outDir, ref.set, `${ref.name}${extension}`);
           const contents = await readTextIfExists(filePath);
 
-          if (contents !== null && hasGeneratedHeader(contents, resolved.header)) {
+          if (contents !== null && hasGeneratedHeader({ contents, header: resolved.header })) {
             filesToPrune.push(filePath);
           }
         });

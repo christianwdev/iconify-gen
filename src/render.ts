@@ -15,7 +15,13 @@ export function getDefaultHeader(framework: IconFramework): string {
   return framework === 'vue' || framework === 'svelte' ? DEFAULT_HTML_HEADER : DEFAULT_HEADER;
 }
 
-export function getIconFileExtension(framework: IconFramework, format: IconFormat): string {
+export function getIconFileExtension({
+  framework,
+  format,
+}: {
+  framework: IconFramework;
+  format: IconFormat;
+}): string {
   return framework === 'vue' || framework === 'svelte' ? `.${framework}` : `.${format}`;
 }
 

@@ -13,14 +13,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function hasExtension(fileName: string, extensions: Set<string>): boolean {
+function hasExtension({ fileName, extensions }: { fileName: string; extensions: Set<string> }): boolean {
   const dot = fileName.lastIndexOf('.');
 
   return dot !== -1 && extensions.has(fileName.slice(dot).toLowerCase());
 }
 
 export function hasSourceExtension(fileName: string): boolean {
-  return hasExtension(fileName, SOURCE_EXTENSIONS);
+  return hasExtension({ fileName, extensions: SOURCE_EXTENSIONS });
 }
 
 export function extractSfcScriptContent(source: string): string {
@@ -122,7 +122,7 @@ export function extractIconRefsFromSource(
 ): IconRef[] {
   if (!raw.includes(prefix)) return [];
 
-  const source = filePath && hasExtension(filePath, SFC_EXTENSIONS) ? extractSfcScriptContent(raw) : raw;
+  const source = filePath && hasExtension({ fileName: filePath, extensions: SFC_EXTENSIONS }) ? extractSfcScriptContent(raw) : raw;
 
   if (!source.includes(prefix)) return [];
 
