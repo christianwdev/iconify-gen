@@ -140,12 +140,8 @@ export function renderIconFile({
 
   if (framework === 'vue') {
     const scriptOpen = format === 'tsx' ? '<script setup lang="ts">' : '<script setup>';
-    const scriptLines = [
-      ...(hasIds ? ["import { useId } from 'vue';", '', 'const id = useId();'] : []),
-      ...(raw ? [`const html = ${raw.htmlExpr};`] : []),
-    ];
-    const scriptBlock =
-      scriptLines.length > 0 ? `${scriptOpen}\n${scriptLines.join('\n')}\n</script>` : `${scriptOpen}</script>`;
+    const scriptBody = `${hasIds ? "import { useId } from 'vue';\n\nconst id = useId();\n" : ''}${raw ? `const html = ${raw.htmlExpr};\n` : ''}`;
+    const scriptBlock = scriptBody ? `${scriptOpen}\n${scriptBody}</script>` : `${scriptOpen}</script>`;
     const svg = raw
       ? `<svg\n    xmlns="http://www.w3.org/2000/svg"\n    width="1em"\n    height="1em"\n    viewBox=${viewBoxAttr}\n    v-bind="$attrs"\n    v-html="html"\n  />`
       : `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} v-bind="$attrs">\n    ${templateBody}\n  </svg>`;
@@ -155,15 +151,13 @@ export function renderIconFile({
 
   if (framework === 'svelte') {
     const scriptOpen = format === 'tsx' ? '<script lang="ts">' : '<script>';
-    const scriptLines = [
-      ...(format === 'tsx'
-        ? ["import type { SVGAttributes } from 'svelte/elements';", '', 'let props: SVGAttributes<SVGSVGElement> = $props();']
-        : ['let props = $props();']),
-      ...(hasIds ? ['const id = $props.id();'] : []),
-      ...(raw ? [`const html = ${raw.htmlExpr};`] : []),
-    ];
+    const propsDecl =
+      format === 'tsx'
+        ? "import type { SVGAttributes } from 'svelte/elements';\n\nlet props: SVGAttributes<SVGSVGElement> = $props();"
+        : 'let props = $props();';
+    const scriptBody = `${propsDecl}${hasIds ? '\nconst id = $props.id();' : ''}${raw ? `\nconst html = ${raw.htmlExpr};` : ''}`;
 
-    return `${resolvedHeader}\n${scriptOpen}\n${scriptLines.join('\n')}\n</script>\n\n<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} {...props}>\n  ${raw ? '{@html html}' : templateBody}\n</svg>\n`;
+    return `${resolvedHeader}\n${scriptOpen}\n${scriptBody}\n</script>\n\n<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} {...props}>\n  ${raw ? '{@html html}' : templateBody}\n</svg>\n`;
   }
 
   const target = JSX_FRAMEWORKS[framework];

@@ -26,14 +26,14 @@ export function hasSourceExtension(fileName: string): boolean {
 export function extractSfcScriptContent(source: string): string {
   SFC_SCRIPT_OR_COMMENT_REGEX.lastIndex = 0;
 
-  const blocks: string[] = [];
+  let content = '';
   let match: RegExpExecArray | null;
 
   while ((match = SFC_SCRIPT_OR_COMMENT_REGEX.exec(source))) {
-    if (match[1]) blocks.push(match[1]);
+    if (match[1]) content += content ? `\n${match[1]}` : match[1];
   }
 
-  return blocks.join('\n');
+  return content;
 }
 
 export function buildImportPattern(prefix: string): RegExp {
