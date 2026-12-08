@@ -1,26 +1,18 @@
 import { relative } from 'node:path';
 import type { IconLocation } from './types.js';
 
-function normalizeDisplayPath(filePath: string, cwd: string): string {
-  const rel = relative(cwd, filePath);
-  const display = rel || filePath;
-
-  return display.replace(/\\/g, '/');
-}
-
 export function formatIconLocations(
   locations: readonly IconLocation[] | undefined,
   cwd: string,
   maxDisplay = 3,
 ): string {
-  if (!locations || locations.length === 0) return '';
+  if (!locations?.length) return '';
 
-  const shown = locations.slice(0, maxDisplay).map(loc => `${normalizeDisplayPath(loc.file, cwd)}:${loc.line}`);
-  const remaining = locations.length - shown.length;
+  const shown = locations
+    .slice(0, maxDisplay)
+    .map(loc => `${(relative(cwd, loc.file) || loc.file).replace(/\\/g, '/')}:${loc.line}`);
 
-  if (remaining > 0) {
-    shown.push(`+${remaining} more`);
-  }
+  if (locations.length > maxDisplay) shown.push(`+${locations.length - maxDisplay} more`);
 
   return shown.join(', ');
 }
@@ -40,19 +32,12 @@ export function damerauLevenshteinDistance(a: string, b: string, maxDistance: nu
   const lenB = b.length;
 
   if (a === b) return 0;
-
   if (Math.abs(lenA - lenB) > maxDistance) return maxDistance + 1;
-
-  if (lenA === 0) return lenB;
-  if (lenB === 0) return lenA;
+  if (!lenA || !lenB) return lenA || lenB;
 
   let prevPrev = new Array<number>(lenB + 1).fill(0);
-  let prev = new Array<number>(lenB + 1);
+  let prev = Array.from({ length: lenB + 1 }, (_, j) => j);
   let curr = new Array<number>(lenB + 1);
-
-  for (let j = 0; j <= lenB; j += 1) {
-    prev[j] = j;
-  }
 
   for (let i = 1; i <= lenA; i += 1) {
     curr[0] = i;
@@ -62,18 +47,14 @@ export function damerauLevenshteinDistance(a: string, b: string, maxDistance: nu
 
     for (let j = 1; j <= lenB; j += 1) {
       const charB = b.charCodeAt(j - 1);
-      const cost = charA === charB ? 0 : 1;
-
-      const deletion = (prev[j] ?? maxDistance) + 1;
-      const insertion = (curr[j - 1] ?? maxDistance) + 1;
-      const substitution = (prev[j - 1] ?? maxDistance) + cost;
-
-      let value = deletion < insertion ? deletion : insertion;
-      if (substitution < value) value = substitution;
+      let value = Math.min(
+        (prev[j] ?? maxDistance) + 1,
+        (curr[j - 1] ?? maxDistance) + 1,
+        (prev[j - 1] ?? maxDistance) + (charA === charB ? 0 : 1),
+      );
 
       if (i > 1 && j > 1 && charA === b.charCodeAt(j - 2) && prevCharA === charB) {
-        const transposition = (prevPrev[j - 2] ?? maxDistance) + 1;
-        if (transposition < value) value = transposition;
+        value = Math.min(value, (prevPrev[j - 2] ?? maxDistance) + 1);
       }
 
       curr[j] = value;
@@ -82,36 +63,16 @@ export function damerauLevenshteinDistance(a: string, b: string, maxDistance: nu
 
     if (rowMin > maxDistance) return maxDistance + 1;
 
-    const tmp = prevPrev;
-    prevPrev = prev;
-    prev = curr;
-    curr = tmp;
+    [prevPrev, prev, curr] = [prev, curr, prevPrev];
   }
 
   return prev[lenB] ?? maxDistance + 1;
 }
 
-function commonPrefixLength(a: string, b: string): number {
-  const max = Math.min(a.length, b.length);
-  let i = 0;
-
-  while (i < max && a.charCodeAt(i) === b.charCodeAt(i)) {
-    i += 1;
-  }
-
-  return i;
-}
-
 function normalizedTokenKey(value: string): string | null {
-  if (!value.includes('-') && !value.includes('_')) return null;
-
   const tokens = value.split(/[-_]+/).filter(Boolean);
 
-  if (tokens.length < 2) return null;
-
-  tokens.sort();
-
-  return tokens.join('-');
+  return tokens.length > 1 ? tokens.sort().join('-') : null;
 }
 
 export function suggestIconNames(query: string, candidates: Iterable<string>, limit = 3): string[] {
@@ -122,7 +83,6 @@ export function suggestIconNames(query: string, candidates: Iterable<string>, li
   const qLen = normalizedQuery.length;
   const maxDistance = qLen <= 3 ? 1 : Math.min(4, Math.floor(qLen * 0.5));
   const queryTokenKey = normalizedTokenKey(normalizedQuery);
-
   const seen = new Set<string>();
   const scored: Array<{ name: string; score: number }> = [];
 
@@ -134,52 +94,43 @@ export function suggestIconNames(query: string, candidates: Iterable<string>, li
     seen.add(candidate);
 
     const isCandPrefix = qLen >= 2 && candidate.startsWith(normalizedQuery);
-    const isQuerySegmentPrefix =
-      candidate.length >= 3 &&
-      (normalizedQuery.startsWith(`${candidate}-`) || normalizedQuery.startsWith(`${candidate}_`));
-
-    const maxLen = Math.max(qLen, candidate.length);
     const dist = damerauLevenshteinDistance(normalizedQuery, candidate, maxDistance);
-
     let score = Number.POSITIVE_INFINITY;
 
-    if (dist <= maxDistance && dist <= Math.floor(maxLen * 0.5)) {
-      const sharedPrefix = commonPrefixLength(normalizedQuery, candidate);
-      const editScore =
-        dist - (isCandPrefix ? 0.5 : 0) - sharedPrefix * 0.01 + Math.abs(candidate.length - qLen) * 0.001;
+    if (dist <= maxDistance && dist <= Math.floor(Math.max(qLen, candidate.length) * 0.5)) {
+      let shared = 0;
+      const limitLen = Math.min(qLen, candidate.length);
 
-      if (editScore < score) score = editScore;
+      while (shared < limitLen && normalizedQuery.charCodeAt(shared) === candidate.charCodeAt(shared)) shared += 1;
+
+      score = Math.min(
+        score,
+        dist - (isCandPrefix ? 0.5 : 0) - shared * 0.01 + Math.abs(candidate.length - qLen) * 0.001,
+      );
     }
 
     if (isCandPrefix && qLen >= 3 && candidate.length - qLen <= 20) {
-      const nextChar = candidate.charCodeAt(qLen);
-      const boundaryBonus = nextChar === 45 || nextChar === 95 ? -0.15 : 0;
-      const prefixScore = 1.1 + boundaryBonus + (candidate.length - qLen) * 0.05;
-
-      if (prefixScore < score) score = prefixScore;
-    }
-
-    if (isQuerySegmentPrefix && qLen - candidate.length <= 12) {
-      const segScore = 1.35 + (qLen - candidate.length) * 0.05;
-
-      if (segScore < score) score = segScore;
+      const boundaryBonus = candidate[qLen] === '-' || candidate[qLen] === '_' ? -0.15 : 0;
+      score = Math.min(score, 1.1 + boundaryBonus + (candidate.length - qLen) * 0.05);
     }
 
     if (
-      queryTokenKey !== null &&
-      candidate.length === qLen &&
-      normalizedTokenKey(candidate) === queryTokenKey &&
-      1.25 < score
+      candidate.length >= 3 &&
+      qLen - candidate.length <= 12 &&
+      (normalizedQuery.startsWith(`${candidate}-`) || normalizedQuery.startsWith(`${candidate}_`))
     ) {
-      score = 1.25;
+      score = Math.min(score, 1.35 + (qLen - candidate.length) * 0.05);
     }
 
-    if (score < Number.POSITIVE_INFINITY) {
-      scored.push({ name: rawCandidate, score });
+    if (queryTokenKey && candidate.length === qLen && normalizedTokenKey(candidate) === queryTokenKey) {
+      score = Math.min(score, 1.25);
     }
+
+    if (score < Number.POSITIVE_INFINITY) scored.push({ name: rawCandidate, score });
   }
 
-  scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
-
-  return scored.slice(0, limit).map(entry => entry.name);
+  return scored
+    .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
+    .slice(0, limit)
+    .map(entry => entry.name);
 }

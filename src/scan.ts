@@ -96,59 +96,29 @@ export function stripJsComments(source: string): string {
   return chunkStart < len ? out + source.slice(chunkStart) : out;
 }
 
-function countNewlines(source: string, start: number, end: number): number {
-  let count = 0;
-
-  for (let i = start; i < end; i += 1) {
-    if (source.charCodeAt(i) === 10) count += 1;
-  }
-
-  return count;
-}
-
 function mergeIconRefs(target: Map<string, IconRef>, incoming: IconRef[]): void {
   for (const ref of incoming) {
     const key = `${ref.set}/${ref.name}`;
     const existing = target.get(key);
 
     if (!existing) {
-      target.set(
-        key,
-        ref.locations ? { set: ref.set, name: ref.name, locations: [...ref.locations] } : { set: ref.set, name: ref.name },
-      );
-      continue;
-    }
-
-    if (ref.locations && ref.locations.length > 0) {
-      if (!existing.locations) {
-        existing.locations = [...ref.locations];
-      } else {
-        existing.locations.push(...ref.locations);
-      }
+      target.set(key, ref.locations ? { ...ref, locations: [...ref.locations] } : { set: ref.set, name: ref.name });
+    } else if (ref.locations?.length) {
+      (existing.locations ??= []).push(...ref.locations);
     }
   }
 }
 
 function finalizeIconRefs(refMap: Map<string, IconRef>): IconRef[] {
-  const refs = [...refMap.values()];
-  refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+  const refs = [...refMap.values()].sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
 
   for (const ref of refs) {
-    if (ref.locations && ref.locations.length > 1) {
-      ref.locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+    if (!ref.locations || ref.locations.length <= 1) continue;
 
-      const deduped: IconLocation[] = [];
-
-      for (const loc of ref.locations) {
-        const prev = deduped[deduped.length - 1];
-
-        if (!prev || prev.file !== loc.file || prev.line !== loc.line) {
-          deduped.push(loc);
-        }
-      }
-
-      ref.locations = deduped;
-    }
+    ref.locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+    ref.locations = ref.locations.filter(
+      (loc, i, arr) => i === 0 || arr[i - 1]?.file !== loc.file || arr[i - 1]?.line !== loc.line,
+    );
   }
 
   return refs;
@@ -182,8 +152,11 @@ export function extractIconRefsFromSource(
 
     if (filePath !== undefined) {
       const targetOffset = match.index + match[0].length - 1;
-      line += countNewlines(clean, lineCursor, targetOffset);
-      lineCursor = targetOffset;
+
+      for (; lineCursor < targetOffset; lineCursor += 1) {
+        if (clean.charCodeAt(lineCursor) === 10) line += 1;
+      }
+
       location = { file: filePath, line };
     }
 
@@ -191,13 +164,10 @@ export function extractIconRefsFromSource(
     const existing = seen.get(key);
 
     if (existing) {
-      if (location) {
-        const locs = existing.locations ?? (existing.locations = []);
-        const last = locs[locs.length - 1];
+      const last = existing.locations?.[existing.locations.length - 1];
 
-        if (!last || last.line !== location.line || last.file !== location.file) {
-          locs.push(location);
-        }
+      if (location && (!last || last.line !== location.line || last.file !== location.file)) {
+        (existing.locations ??= []).push(location);
       }
 
       continue;

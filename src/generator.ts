@@ -309,18 +309,6 @@ async function resolveCustomSvgPath(
   return listing?.get(`${name.toLowerCase()}.svg`) ?? null;
 }
 
-function getCollectionIconNames(collection: IconifyJSON): string[] {
-  const names = Object.keys(collection.icons);
-
-  if (collection.aliases) {
-    for (const alias of Object.keys(collection.aliases)) {
-      names.push(alias);
-    }
-  }
-
-  return names;
-}
-
 async function loadCustomSvgIcon({
   dir,
   ref,
@@ -336,22 +324,13 @@ async function loadCustomSvgIcon({
   const svgPath = await resolveCustomSvgPath(dir, ref.name, dirListingCache);
 
   if (!svgPath) {
-    const listing = dirListingCache.get(dir);
-    const availableNames: string[] = [];
-
-    if (listing) {
-      for (const fileName of listing.keys()) {
-        if (fileName.endsWith('.svg')) {
-          availableNames.push(fileName.slice(0, -4));
-        }
-      }
-    }
-
-    const suggestions = suggestIconNames(ref.name, availableNames, 3);
+    const available = [...(dirListingCache.get(dir)?.keys() ?? [])]
+      .filter(name => name.endsWith('.svg'))
+      .map(name => name.slice(0, -4));
     const locationText = formatIconLocations(ref.locations, cwd);
     const detail = locationText ? `expected "${expectedPath}", imported at ${locationText}` : `expected "${expectedPath}"`;
     throw new Error(
-      `Unknown custom icon "${ref.set}:${ref.name}" (${detail}).${formatSuggestionsSuffix(suggestions)}`,
+      `Unknown custom icon "${ref.set}:${ref.name}" (${detail}).${formatSuggestionsSuffix(suggestIconNames(ref.name, available, 3))}`,
     );
   }
 
@@ -686,9 +665,11 @@ async function generateTargetRefs({
       const data = getIconData(localCollection, ref.name);
 
       if (!data) {
-        const suggestions = suggestIconNames(ref.name, getCollectionIconNames(localCollection), 3);
+        const candidates = Object.keys(localCollection.icons).concat(
+          localCollection.aliases ? Object.keys(localCollection.aliases) : [],
+        );
         throw new Error(
-          `Unknown icon "${ref.set}:${ref.name}" in "@iconify-json/${ref.set}"${formatImportedAtSuffix(ref.locations, resolved.cwd)}.${formatSuggestionsSuffix(suggestions)}`,
+          `Unknown icon "${ref.set}:${ref.name}" in "@iconify-json/${ref.set}"${formatImportedAtSuffix(ref.locations, resolved.cwd)}.${formatSuggestionsSuffix(suggestIconNames(ref.name, candidates, 3))}`,
         );
       }
 
@@ -719,22 +700,11 @@ async function generateTargetRefs({
     );
   });
 
-  const sortedPendingFetches = [...pendingFetchBySet.entries()].sort(([a], [b]) => a.localeCompare(b));
-
-  for (const [set, items] of sortedPendingFetches) {
+  for (const [set, items] of [...pendingFetchBySet.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     items.sort((a, b) => a.ref.name.localeCompare(b.ref.name));
-
-    const setLocations: IconLocation[] = [];
-
-    for (const item of items) {
-      if (item.ref.locations) {
-        setLocations.push(...item.ref.locations);
-      }
-    }
-
-    if (setLocations.length > 1) {
-      setLocations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-    }
+    const setLocations = items
+      .flatMap(item => item.ref.locations ?? [])
+      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 
     const collection = await fetchCollectionIcons({
       set,
@@ -851,34 +821,22 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
   let prefixBuf = Buffer.from(resolved.prefix, 'utf8');
   let initialized = false;
 
-  const fileToIcons = new Map<string, Map<string, IconLocation[]>>();
+  const fileToIcons = new Map<string, Set<string>>();
   const iconToFiles = new Map<string, Map<string, IconLocation[]>>();
 
   const buildIconRef = (key: string): IconRef => {
     const base = parseIconKey(key);
-    const byFile = iconToFiles.get(key);
-
-    if (!byFile || byFile.size === 0) return base;
-
-    const locations: IconLocation[] = [];
-
-    for (const locs of byFile.values()) {
-      locations.push(...locs);
-    }
-
-    if (locations.length > 1) {
-      locations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-    }
+    const locations = [...(iconToFiles.get(key)?.values() ?? [])]
+      .flat()
+      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 
     return locations.length > 0 ? { ...base, locations } : base;
   };
 
-  const getSortedIcons = (): IconRef[] => {
-    const refs = [...iconToFiles.keys()].map(buildIconRef);
-    refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
-
-    return refs;
-  };
+  const getSortedIcons = (): IconRef[] =>
+    [...iconToFiles.keys()]
+      .map(buildIconRef)
+      .sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
 
   const fullSync = async (): Promise<GenerateIconsResult> => {
     resolved = resolveOptions({ ...options, check: false });
@@ -905,26 +863,17 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
 
     for (const [filePath, foundRefs] of fileRefs) {
       const absFile = resolve(filePath);
-      const fileMap = new Map<string, IconLocation[]>();
+      const keys = new Set<string>();
 
       for (const ref of foundRefs) {
         const key = iconKey(ref);
-        const locs = ref.locations ? [...ref.locations] : [];
-        fileMap.set(key, locs);
-
-        let byFile = iconToFiles.get(key);
-
-        if (!byFile) {
-          byFile = new Map<string, IconLocation[]>();
-          iconToFiles.set(key, byFile);
-        }
-
-        byFile.set(absFile, locs);
+        keys.add(key);
+        const byFile = iconToFiles.get(key) ?? new Map<string, IconLocation[]>();
+        byFile.set(absFile, ref.locations ? [...ref.locations] : []);
+        iconToFiles.set(key, byFile);
       }
 
-      if (fileMap.size > 0) {
-        fileToIcons.set(absFile, fileMap);
-      }
+      if (keys.size > 0) fileToIcons.set(absFile, keys);
     }
 
     initialized = true;
@@ -1033,21 +982,31 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
           }
         }
 
-        const prevMap = fileToIcons.get(filePath);
-        const nextMap = new Map<string, IconLocation[]>();
+        const prevKeys = fileToIcons.get(filePath);
+        const nextKeys = new Set<string>();
 
         for (const ref of newRefs) {
-          nextMap.set(iconKey(ref), ref.locations ? [...ref.locations] : []);
+          const key = iconKey(ref);
+          nextKeys.add(key);
+          const byFile = iconToFiles.get(key) ?? new Map<string, IconLocation[]>();
+
+          if (byFile.size === 0) {
+            addedKeys.add(key);
+            removedKeys.delete(key);
+          }
+
+          byFile.set(filePath, ref.locations ? [...ref.locations] : []);
+          iconToFiles.set(key, byFile);
         }
 
-        if (prevMap) {
-          for (const key of prevMap.keys()) {
-            if (nextMap.has(key)) continue;
+        if (prevKeys) {
+          for (const key of prevKeys) {
+            if (nextKeys.has(key)) continue;
 
             const byFile = iconToFiles.get(key);
             byFile?.delete(filePath);
 
-            if (!byFile || byFile.size === 0) {
+            if (!byFile?.size) {
               iconToFiles.delete(key);
               removedKeys.add(key);
               addedKeys.delete(key);
@@ -1055,28 +1014,8 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
           }
         }
 
-        for (const [key, locs] of nextMap) {
-          let byFile = iconToFiles.get(key);
-          const wasEmpty = !byFile || byFile.size === 0;
-
-          if (!byFile) {
-            byFile = new Map<string, IconLocation[]>();
-            iconToFiles.set(key, byFile);
-          }
-
-          byFile.set(filePath, locs);
-
-          if (wasEmpty) {
-            addedKeys.add(key);
-            removedKeys.delete(key);
-          }
-        }
-
-        if (nextMap.size === 0) {
-          fileToIcons.delete(filePath);
-        } else {
-          fileToIcons.set(filePath, nextMap);
-        }
+        if (nextKeys.size === 0) fileToIcons.delete(filePath);
+        else fileToIcons.set(filePath, nextKeys);
       }
 
       const toGenerateKeys = new Set<string>(addedKeys);
