@@ -1,6 +1,6 @@
 {
   "name": "iconify-gen",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-plugin static Iconify component generator for React, Next.js (Turbopack), Vite, and Bun",
   "license": "MIT",
   "author": "christianwdev",
@@ -35,15 +35,18 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./vite": {
       "types": "./dist/vite.d.ts",
-      "import": "./dist/vite.js"
+      "import": "./dist/vite.js",
+      "default": "./dist/vite.js"
     },
     "./next": {
       "types": "./dist/next.d.ts",
-      "import": "./dist/next.js"
+      "import": "./dist/next.js",
+      "default": "./dist/next.js"
     }
   },
   "files": [

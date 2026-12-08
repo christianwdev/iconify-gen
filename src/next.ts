@@ -6,20 +6,34 @@ export type NextIconifyGenOptions = IconifyGenOptions & {
   log?: boolean;
 };
 
-type NextConfigObject = Record<string, unknown>;
-type NextConfigFn<T extends NextConfigObject> = (phase: string, defaultConfig: unknown) => T | Promise<T>;
-type NextConfigInput<T extends NextConfigObject> = T | NextConfigFn<T>;
+export type NextConfigObject = object;
+export type NextConfigFn<T extends NextConfigObject = NextConfigObject> = (
+  phase: string,
+  defaultConfig: unknown,
+) => T | Promise<T>;
+export type NextConfigInput<T extends NextConfigObject = NextConfigObject> = T | NextConfigFn<T>;
 
 const NEXT_DEV_PHASE = 'phase-development-server';
+const NEXT_PROD_SERVER_PHASE = 'phase-production-server';
 const WATCHER_KEY = Symbol.for('iconify-gen.next.watcher');
 
 type GlobalWithWatcher = typeof globalThis & {
   [WATCHER_KEY]?: WatchIconsHandle;
 };
 
+function shouldSkipNextSync(phase: string): boolean {
+  if (phase === NEXT_PROD_SERVER_PHASE) return true;
+
+  if (process.argv.includes('typegen')) return true;
+
+  return false;
+}
+
 async function startNextSync(phase: string, options: NextIconifyGenOptions): Promise<void> {
+  if (shouldSkipNextSync(phase)) return;
+
   const { watchInDev = true, log = true, ...genOptions } = options;
-  const isDev = phase === NEXT_DEV_PHASE || process.env.NODE_ENV === 'development';
+  const isDev = phase === NEXT_DEV_PHASE;
 
   const result = await generateIcons({ ...genOptions, check: false });
 
@@ -47,7 +61,7 @@ async function startNextSync(phase: string, options: NextIconifyGenOptions): Pro
   });
 }
 
-export function withIconifyGen<T extends NextConfigObject>(
+export function withIconifyGen<T extends NextConfigObject = NextConfigObject>(
   nextConfig: NextConfigInput<T> = {} as T,
   options: NextIconifyGenOptions = {},
 ): NextConfigFn<T> {
@@ -55,7 +69,7 @@ export function withIconifyGen<T extends NextConfigObject>(
     await startNextSync(phase, options);
 
     if (typeof nextConfig === 'function') {
-      return nextConfig(phase, defaultConfig);
+      return (nextConfig as NextConfigFn<T>)(phase, defaultConfig);
     }
 
     return nextConfig;
