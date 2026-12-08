@@ -107,7 +107,7 @@ export function parseJsonc(text: string): unknown {
   return JSON.parse(parts.join(' '));
 }
 
-function findMatchingClose(tokens: JsoncToken[], openIndex: number): number {
+function findMatchingClose({ tokens, openIndex }: { tokens: JsoncToken[]; openIndex: number }): number {
   const open = tokens[openIndex]?.type;
   const close = open === '{' ? '}' : open === '[' ? ']' : null;
 
@@ -123,13 +123,19 @@ function findMatchingClose(tokens: JsoncToken[], openIndex: number): number {
   return -1;
 }
 
-function findObjectPropertyRange(
-  text: string,
-  tokens: JsoncToken[],
-  openIndex: number,
-  closeIndex: number,
-  propertyName: string,
-): { openIndex: number; closeIndex: number } | null {
+function findObjectPropertyRange({
+  text,
+  tokens,
+  openIndex,
+  closeIndex,
+  propertyName,
+}: {
+  text: string;
+  tokens: JsoncToken[];
+  openIndex: number;
+  closeIndex: number;
+  propertyName: string;
+}): { openIndex: number; closeIndex: number } | null {
   for (let i = openIndex + 1, depth = 0; i < closeIndex; i += 1) {
     const t = tokens[i]!.type;
 
@@ -148,7 +154,7 @@ function findObjectPropertyRange(
 
       if (key === propertyName) {
         const valueIndex = i + 2;
-        const valueClose = tokens[valueIndex]?.type === '{' ? findMatchingClose(tokens, valueIndex) : -1;
+        const valueClose = tokens[valueIndex]?.type === '{' ? findMatchingClose({ tokens, openIndex: valueIndex }) : -1;
 
         return valueClose === -1 ? null : { openIndex: valueIndex, closeIndex: valueClose };
       }
@@ -226,7 +232,15 @@ function insertPropertyIntoJsoncObject({
     : `${raw.slice(0, lastTok.end)}${comma}${raw.slice(lastTok.end, closeTok.start)}${eol}${formatted}${eol}${objectIndent}${raw.slice(closeTok.start)}`;
 }
 
-function computeAliasTarget(cwd: string, outDir: string, baseUrl?: string): string {
+function computeAliasTarget({
+  cwd,
+  outDir,
+  baseUrl,
+}: {
+  cwd: string;
+  outDir: string;
+  baseUrl?: string;
+}): string {
   const rel = relative(baseUrl ? resolve(cwd, baseUrl) : cwd, resolve(cwd, outDir))
     .replace(/\\/g, '/')
     .replace(/\/+$/, '');
@@ -288,8 +302,8 @@ export function updateTsConfigPaths({
   outDir: string;
 }): TsConfigUpdateResult {
   const aliasKey = `${prefix.replace(/\/+$/, '')}/*`;
-  const defaultTarget = computeAliasTarget(cwd, outDir);
-  const skip = (reason: string, aliasTarget = defaultTarget): TsConfigUpdateResult => ({
+  const defaultTarget = computeAliasTarget({ cwd, outDir });
+  const skip = ({ reason, aliasTarget = defaultTarget }: { reason: string; aliasTarget?: string }): TsConfigUpdateResult => ({
     status: 'skipped',
     path: tsconfigPath,
     aliasKey,
@@ -307,41 +321,53 @@ export function updateTsConfigPaths({
   try {
     parsed = parseJsonc(raw);
   } catch {
-    return skip('Could not parse tsconfig.json');
+    return skip({ reason: 'Could not parse tsconfig.json' });
   }
 
-  if (!isObjectRecord(parsed)) return skip('tsconfig.json root must be a JSON object');
+  if (!isObjectRecord(parsed)) return skip({ reason: 'tsconfig.json root must be a JSON object' });
 
   const compilerOptions = isObjectRecord(parsed.compilerOptions) ? parsed.compilerOptions : undefined;
-  const aliasTarget = computeAliasTarget(
+  const aliasTarget = computeAliasTarget({
     cwd,
     outDir,
-    typeof compilerOptions?.baseUrl === 'string' ? compilerOptions.baseUrl : undefined,
-  );
+    baseUrl: typeof compilerOptions?.baseUrl === 'string' ? compilerOptions.baseUrl : undefined,
+  });
 
   if (isObjectRecord(compilerOptions?.paths) && Object.hasOwn(compilerOptions.paths, aliasKey)) {
     return { status: 'unchanged', path: tsconfigPath, aliasKey, aliasTarget };
   }
 
   const tokens = tokenizeJsonc(raw);
-  const rootClose = tokens?.[0]?.type === '{' ? findMatchingClose(tokens, 0) : -1;
+  const rootClose = tokens?.[0]?.type === '{' ? findMatchingClose({ tokens, openIndex: 0 }) : -1;
 
-  if (!tokens || rootClose === -1) return skip('Could not locate root object in tsconfig.json', aliasTarget);
+  if (!tokens || rootClose === -1) return skip({ reason: 'Could not locate root object in tsconfig.json', aliasTarget });
 
   const keyLit = JSON.stringify(aliasKey);
   const targetLit = JSON.stringify(aliasTarget);
-  const compilerRange = findObjectPropertyRange(raw, tokens, 0, rootClose, 'compilerOptions');
+  const compilerRange = findObjectPropertyRange({
+    text: raw,
+    tokens,
+    openIndex: 0,
+    closeIndex: rootClose,
+    propertyName: 'compilerOptions',
+  });
 
   if (!compilerRange && Object.hasOwn(parsed, 'compilerOptions')) {
-    return skip('compilerOptions is not a JSON object', aliasTarget);
+    return skip({ reason: 'compilerOptions is not a JSON object', aliasTarget });
   }
 
   const pathsRange = compilerRange
-    ? findObjectPropertyRange(raw, tokens, compilerRange.openIndex, compilerRange.closeIndex, 'paths')
+    ? findObjectPropertyRange({
+        text: raw,
+        tokens,
+        openIndex: compilerRange.openIndex,
+        closeIndex: compilerRange.closeIndex,
+        propertyName: 'paths',
+      })
     : null;
 
   if (compilerRange && !pathsRange && compilerOptions && Object.hasOwn(compilerOptions, 'paths')) {
-    return skip('compilerOptions.paths is not a JSON object', aliasTarget);
+    return skip({ reason: 'compilerOptions.paths is not a JSON object', aliasTarget });
   }
 
   const edit = pathsRange
@@ -374,10 +400,10 @@ export function updateTsConfigPaths({
       !isObjectRecord(verified.compilerOptions.paths) ||
       !Array.isArray(verified.compilerOptions.paths[aliasKey])
     ) {
-      return skip('Refused to write invalid tsconfig.json edit', aliasTarget);
+      return skip({ reason: 'Refused to write invalid tsconfig.json edit', aliasTarget });
     }
   } catch {
-    return skip('Refused to write invalid tsconfig.json edit', aliasTarget);
+    return skip({ reason: 'Refused to write invalid tsconfig.json edit', aliasTarget });
   }
 
   writeFileSync(tsconfigPath, updated, 'utf8');

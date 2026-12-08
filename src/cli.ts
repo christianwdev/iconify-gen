@@ -82,10 +82,13 @@ function extractDtsArg(args: string[]): { remainingArgs: string[]; dts?: boolean
   return { remainingArgs, dts };
 }
 
-function buildBaseOptions(
-  values: { src?: string[]; out?: string; prefix?: string; format?: string },
-  dts?: boolean | string,
-): IconifyGenOptions {
+function buildBaseOptions({
+  values,
+  dts,
+}: {
+  values: { src?: string[]; out?: string; prefix?: string; format?: string };
+  dts?: boolean | string;
+}): IconifyGenOptions {
   const options: IconifyGenOptions = {};
 
   if (values.src?.length) options.src = values.src.length === 1 ? values.src[0] : values.src;
@@ -123,7 +126,7 @@ async function main(): Promise<void> {
         return;
       }
 
-      const result = initProject({ ...buildBaseOptions(values, dts), yes: values.yes });
+      const result = initProject({ ...buildBaseOptions({ values, dts }), yes: values.yes });
 
       if (!values.quiet) console.log(formatInitSummary(result));
     } catch (error) {
@@ -152,7 +155,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const options = buildBaseOptions(values, dts);
+  const options = buildBaseOptions({ values, dts });
 
   if (values.raw) options.renderMode = 'raw' as RenderMode;
   if (values.fetch) options.fetch = true;
