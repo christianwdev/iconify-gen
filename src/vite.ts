@@ -1,5 +1,5 @@
 import { resolve, sep } from 'node:path';
-import { formatSummary, generateIcons, resolveOptions } from './generator.js';
+import { createIncrementalSyncer, formatSummary } from './generator.js';
 import type { IconifyGenOptions } from './types.js';
 
 export type ViteIconifyGenOptions = IconifyGenOptions & {
@@ -22,33 +22,28 @@ export type ViteIconifyGenPlugin = {
 
 export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenPlugin {
   const { log = true, ...genOptions } = options;
+  const syncer = createIncrementalSyncer(genOptions);
+  const pendingPaths = new Set<string>();
   let inFlight: Promise<void> | null = null;
-  let rerun = false;
+  let forceFull = false;
 
-  const sync = async (): Promise<void> => {
-    if (inFlight) {
-      rerun = true;
-      return inFlight;
-    }
+  const flush = async (): Promise<void> => {
+    if (inFlight) return inFlight;
 
     const run = async () => {
-      const result = await generateIcons({ ...genOptions, check: false });
+      while (forceFull || pendingPaths.size > 0) {
+        const result = forceFull
+          ? ((forceFull = false), pendingPaths.clear(), await syncer.fullSync())
+          : await syncer.syncPaths(Array.from(pendingPaths, p => (pendingPaths.delete(p), p)));
 
-      if (log && (result.written > 0 || result.pruned > 0)) {
-        console.log(`[iconify-gen] ${formatSummary(result)}`);
+        if (log && (result.written > 0 || result.pruned > 0)) {
+          console.log(`[iconify-gen] ${formatSummary(result)}`);
+        }
       }
     };
 
     inFlight = run().finally(() => {
       inFlight = null;
-
-      if (rerun) {
-        rerun = false;
-        void sync().catch(error => {
-          const message = error instanceof Error ? error.message : String(error);
-          console.error(`[iconify-gen] ${message}`);
-        });
-      }
     });
 
     return inFlight;
@@ -58,10 +53,11 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
     name: 'iconify-gen',
     enforce: 'pre',
     async buildStart() {
-      await sync();
+      forceFull = true;
+      await flush();
     },
     configureServer(server) {
-      const resolved = resolveOptions(genOptions);
+      const resolved = syncer.getResolvedOptions();
       const outDirPrefix = `${resolved.outDir}${sep}`;
       const customDirs = Object.values(resolved.customCollections);
 
@@ -74,7 +70,9 @@ export function iconifyGen(options: ViteIconifyGenOptions = {}): ViteIconifyGenP
 
         if (abs === resolved.outDir || abs.startsWith(outDirPrefix)) return;
 
-        void sync().catch(error => {
+        pendingPaths.add(abs);
+
+        void flush().catch(error => {
           const message = error instanceof Error ? error.message : String(error);
           console.error(`[iconify-gen] ${message}`);
         });

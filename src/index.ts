@@ -1,4 +1,5 @@
 export {
+  createIncrementalSyncer,
   DEFAULT_HEADER,
   formatSummary,
   generateIcons,
@@ -6,8 +7,15 @@ export {
   resolveOptions,
   watchIcons,
 } from './generator.js';
+export type { IncrementalIconSyncer } from './generator.js';
 export { renderIconFile, toComponentName } from './render.js';
-export { scanIconImports, stripJsComments } from './scan.js';
+export {
+  extractIconRefsFromSource,
+  scanFileForIcons,
+  scanIconImports,
+  scanIconImportsAsync,
+  stripJsComments,
+} from './scan.js';
 export {
   convertSvgBodyToJsx,
   extractSvgIds,

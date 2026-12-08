@@ -1,14 +1,16 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IconRef } from './types.js';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
+const READ_CONCURRENCY = 64;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function hasSourceExtension(fileName: string): boolean {
+export function hasSourceExtension(fileName: string): boolean {
   const dot = fileName.lastIndexOf('.');
 
   if (dot === -1) return false;
@@ -16,27 +18,36 @@ function hasSourceExtension(fileName: string): boolean {
   return SOURCE_EXTENSIONS.has(fileName.slice(dot));
 }
 
+export function buildImportPattern(prefix: string): RegExp {
+  const escapedPrefix = escapeRegExp(prefix.replace(/\/+$/, ''));
+
+  return new RegExp(
+    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.[jt]sx?)?['"]`,
+    'gi',
+  );
+}
+
 export function stripJsComments(source: string): string {
+  if (!source.includes('//') && !source.includes('/*')) return source;
+
   let out = '';
+  let chunkStart = 0;
   let i = 0;
   const len = source.length;
 
   while (i < len) {
-    const ch = source[i];
-    const next = source[i + 1];
+    const ch = source.charCodeAt(i);
 
-    if (ch === "'" || ch === '"' || ch === '`') {
+    // ' (39), " (34), ` (96)
+    if (ch === 39 || ch === 34 || ch === 96) {
       const quote = ch;
-      out += ch;
       i += 1;
 
       while (i < len) {
-        const inner = source[i];
-        out += inner;
+        const inner = source.charCodeAt(i);
         i += 1;
 
-        if (inner === '\\' && i < len) {
-          out += source[i];
+        if (inner === 92 && i < len) {
           i += 1;
           continue;
         }
@@ -47,35 +58,92 @@ export function stripJsComments(source: string): string {
       continue;
     }
 
-    if (ch === '/' && next === '/') {
-      i += 2;
+    // / (47)
+    if (ch === 47 && i + 1 < len) {
+      const next = source.charCodeAt(i + 1);
 
-      while (i < len && source[i] !== '\n') i += 1;
+      if (next === 47) {
+        out += source.slice(chunkStart, i);
+        i += 2;
 
-      continue;
-    }
+        while (i < len && source.charCodeAt(i) !== 10) i += 1;
 
-    if (ch === '/' && next === '*') {
-      i += 2;
-
-      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
-        if (source[i] === '\n') out += '\n';
-
-        i += 1;
+        chunkStart = i;
+        continue;
       }
 
-      i += 2;
-      continue;
+      if (next === 42) {
+        out += source.slice(chunkStart, i);
+        i += 2;
+
+        while (i < len && !(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)) {
+          if (source.charCodeAt(i) === 10) out += '\n';
+
+          i += 1;
+        }
+
+        i += 2;
+        chunkStart = i;
+        continue;
+      }
     }
 
-    out += ch;
     i += 1;
   }
 
-  return out;
+  if (chunkStart === 0) return source;
+
+  return chunkStart < len ? out + source.slice(chunkStart) : out;
 }
 
-function collectSourceFiles({
+export function extractIconRefsFromSource(raw: string, prefix: string, pattern?: RegExp): IconRef[] {
+  if (!raw.includes(prefix)) return [];
+
+  const clean = stripJsComments(raw);
+  const regex = pattern ?? buildImportPattern(prefix);
+  regex.lastIndex = 0;
+
+  const seen = new Set<string>();
+  const refs: IconRef[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(clean))) {
+    const set = match[1]?.toLowerCase();
+    const name = match[2]?.toLowerCase();
+
+    if (!set || !name) continue;
+
+    const key = `${set}/${name}`;
+
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    refs.push({ set, name });
+  }
+
+  return refs;
+}
+
+export async function scanFileForIcons({
+  filePath,
+  prefix,
+  prefixBuf,
+  pattern,
+}: {
+  filePath: string;
+  prefix: string;
+  prefixBuf?: Buffer;
+  pattern?: RegExp;
+}): Promise<IconRef[]> {
+  const buf = await readFile(filePath);
+  const needle = prefixBuf ?? Buffer.from(prefix, 'utf8');
+
+  if (!buf.includes(needle)) return [];
+
+  return extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+}
+
+function collectSourceFilesSync({
   dir,
   outDirAbs,
   ignore,
@@ -98,7 +166,7 @@ function collectSourceFiles({
     const fullPath = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      collectSourceFiles({ dir: fullPath, outDirAbs, ignore, results });
+      collectSourceFilesSync({ dir: fullPath, outDirAbs, ignore, results });
       continue;
     }
 
@@ -106,6 +174,51 @@ function collectSourceFiles({
       results.push(fullPath);
     }
   }
+}
+
+async function collectSourceFilesAsync({
+  dir,
+  outDirAbs,
+  ignore,
+  results,
+}: {
+  dir: string;
+  outDirAbs: string;
+  ignore: Set<string>;
+  results: string[];
+}): Promise<void> {
+  const absDir = resolve(dir);
+
+  if (absDir === outDirAbs) return;
+
+  let entries;
+
+  try {
+    entries = await readdir(absDir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+
+    throw error;
+  }
+
+  const subdirs: Promise<void>[] = [];
+
+  for (const entry of entries) {
+    if (ignore.has(entry.name)) continue;
+
+    const fullPath = join(absDir, entry.name);
+
+    if (entry.isDirectory()) {
+      subdirs.push(collectSourceFilesAsync({ dir: fullPath, outDirAbs, ignore, results }));
+      continue;
+    }
+
+    if (entry.isFile() && hasSourceExtension(entry.name)) {
+      results.push(fullPath);
+    }
+  }
+
+  if (subdirs.length > 0) await Promise.all(subdirs);
 }
 
 export function scanIconImports({
@@ -119,48 +232,113 @@ export function scanIconImports({
   prefix: string;
   ignore: Set<string>;
 }): IconRef[] {
-  const escapedPrefix = escapeRegExp(prefix.replace(/\/+$/, ''));
-  const pattern = new RegExp(
-    `(?:(?:import|export)\\s+(?:[\\s\\S]*?\\s+from\\s+)?|import\\s*\\(\\s*)['"]${escapedPrefix}/([a-z0-9-]+)/(?!\\.\\.)([a-z0-9_-]+?)(?:\\.[jt]sx?)?['"]`,
-    'gi',
-  );
-
+  const pattern = buildImportPattern(prefix);
+  const prefixBuf = Buffer.from(prefix, 'utf8');
   const outDirAbs = resolve(outDir);
   const files: string[] = [];
 
   for (const dir of srcDirs) {
-    collectSourceFiles({ dir, outDirAbs, ignore, results: files });
+    collectSourceFilesSync({ dir, outDirAbs, ignore, results: files });
   }
 
   const seen = new Set<string>();
   const refs: IconRef[] = [];
 
   for (const filePath of files) {
-    const raw = readFileSync(filePath, 'utf8');
+    const buf = readFileSync(filePath);
 
-    if (!raw.includes(prefix)) continue;
+    if (!buf.includes(prefixBuf)) continue;
 
-    const clean = stripJsComments(raw);
-    pattern.lastIndex = 0;
-
-    let match: RegExpExecArray | null;
-
-    while ((match = pattern.exec(clean))) {
-      const set = match[1]?.toLowerCase();
-      const name = match[2]?.toLowerCase();
-
-      if (!set || !name) continue;
-
-      const key = `${set}/${name}`;
+    for (const ref of extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern)) {
+      const key = `${ref.set}/${ref.name}`;
 
       if (seen.has(key)) continue;
 
       seen.add(key);
-      refs.push({ set, name });
+      refs.push(ref);
     }
   }
 
   refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+
+  return refs;
+}
+
+export async function scanIconImportsWithIndexAsync({
+  srcDirs,
+  outDir,
+  prefix,
+  ignore,
+}: {
+  srcDirs: string[];
+  outDir: string;
+  prefix: string;
+  ignore: Set<string>;
+}): Promise<{ refs: IconRef[]; fileRefs: Map<string, IconRef[]> }> {
+  const outDirAbs = resolve(outDir);
+  const files: string[] = [];
+
+  await Promise.all(srcDirs.map(dir => collectSourceFilesAsync({ dir, outDirAbs, ignore, results: files })));
+
+  const prefixBuf = Buffer.from(prefix, 'utf8');
+  const fileRefs = new Map<string, IconRef[]>();
+  const seen = new Set<string>();
+  const refs: IconRef[] = [];
+
+  const workerCount = Math.min(READ_CONCURRENCY, files.length);
+  let cursor = 0;
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      const pattern = buildImportPattern(prefix);
+
+      while (cursor < files.length) {
+        const filePath = files[cursor++];
+
+        if (!filePath) continue;
+
+        let buf: Buffer;
+
+        try {
+          buf = await readFile(filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+
+          throw error;
+        }
+
+        if (!buf.includes(prefixBuf)) continue;
+
+        const found = extractIconRefsFromSource(buf.toString('utf8'), prefix, pattern);
+
+        if (found.length === 0) continue;
+
+        fileRefs.set(filePath, found);
+
+        for (const ref of found) {
+          const key = `${ref.set}/${ref.name}`;
+
+          if (seen.has(key)) continue;
+
+          seen.add(key);
+          refs.push(ref);
+        }
+      }
+    }),
+  );
+
+  refs.sort((a, b) => a.set.localeCompare(b.set) || a.name.localeCompare(b.name));
+
+  return { refs, fileRefs };
+}
+
+export async function scanIconImportsAsync(options: {
+  srcDirs: string[];
+  outDir: string;
+  prefix: string;
+  ignore: Set<string>;
+}): Promise<IconRef[]> {
+  const { refs } = await scanIconImportsWithIndexAsync(options);
 
   return refs;
 }
