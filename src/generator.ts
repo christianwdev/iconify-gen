@@ -108,9 +108,9 @@ export function defineConfig(config: IconifyGenOptions): IconifyGenOptions {
   return config;
 }
 
-function isConfigFilePath(absPath: string, cwd: string): boolean {
-  const name = basename(absPath);
-  return dirname(absPath) === cwd && (name === 'package.json' || name.startsWith(CONFIG_FILE_PREFIX));
+function isConfigFilePath({ filePath, cwd }: { filePath: string; cwd: string }): boolean {
+  const name = basename(filePath);
+  return dirname(filePath) === cwd && (name === 'package.json' || name.startsWith(CONFIG_FILE_PREFIX));
 }
 
 function parseOptionsRecord(raw: unknown): IconifyGenOptions {
@@ -233,11 +233,15 @@ export async function loadConfigAsync(cwd: string = process.cwd()): Promise<Icon
   return isObjectRecord(pkg) && pkg.iconifyGen !== undefined ? parseOptionsRecord(pkg.iconifyGen) : {};
 }
 
-function mergeResolvedOptions(
-  cwd: string,
-  fileConfig: IconifyGenOptions,
-  options: IconifyGenOptions,
-): ResolvedIconifyGenOptions {
+function mergeResolvedOptions({
+  cwd,
+  fileConfig,
+  options,
+}: {
+  cwd: string;
+  fileConfig: IconifyGenOptions;
+  options: IconifyGenOptions;
+}): ResolvedIconifyGenOptions {
   const merged: IconifyGenOptions = { ...fileConfig, ...options };
   const rawSrc = merged.src ?? 'src';
   const customCollections: Record<string, string> = {};
@@ -267,12 +271,12 @@ function mergeResolvedOptions(
 
 export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconifyGenOptions {
   const cwd = resolve(options.cwd ?? process.cwd());
-  return mergeResolvedOptions(cwd, loadConfig(cwd), options);
+  return mergeResolvedOptions({ cwd, fileConfig: loadConfig(cwd), options });
 }
 
 export async function resolveOptionsAsync(options: IconifyGenOptions = {}): Promise<ResolvedIconifyGenOptions> {
   const cwd = resolve(options.cwd ?? process.cwd());
-  return mergeResolvedOptions(cwd, await loadConfigAsync(cwd), options);
+  return mergeResolvedOptions({ cwd, fileConfig: await loadConfigAsync(cwd), options });
 }
 
 function resolveLocalCollectionPath(set: string, resolvers: NodeRequire[]): string | null {
@@ -938,7 +942,7 @@ export function createIncrementalSyncer(options: IconifyGenOptions = {}): Increm
     for (const rawPath of changedPaths) {
       const absPath = resolve(rawPath);
 
-      if (isConfigFilePath(absPath, resolved.cwd)) {
+      if (isConfigFilePath({ filePath: absPath, cwd: resolved.cwd })) {
         return fullSync();
       }
 
@@ -1157,7 +1161,9 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
   const schedule = (changedPath: string) => {
     const current = syncer.getResolvedOptions();
     const absChanged = resolve(changedPath);
-    if (!isConfigFilePath(absChanged, current.cwd) && isInsideDir(absChanged, current.outDir)) return;
+    if (!isConfigFilePath({ filePath: absChanged, cwd: current.cwd }) && isInsideDir(absChanged, current.outDir)) {
+      return;
+    }
 
     pendingPaths.add(absChanged);
     triggerDebounced();
@@ -1220,7 +1226,7 @@ export function watchIcons(options: WatchIconsOptions = {}): WatchIconsHandle {
   const rootWatcher = existsSync(cwd)
     ? watch(cwd, { recursive: false }, (_event, fileName) => {
         const target = fileName ? join(cwd, String(fileName)) : '';
-        if (target && isConfigFilePath(target, cwd)) schedule(target);
+        if (target && isConfigFilePath({ filePath: target, cwd })) schedule(target);
       })
     : undefined;
 
