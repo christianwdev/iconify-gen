@@ -43,32 +43,14 @@ function escapeTemplateLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
 }
 
-function escapeHtmlAttr(value: string): string {
-  return value.replace(/"/g, '&quot;');
-}
-
-function escapeVueAttrExpr(expr: string): string {
-  return expr.replace(/"/g, '\\u0022');
-}
-
-function usesNativeSvgAttributes(framework: IconFramework): boolean {
-  return framework === 'solid' || framework === 'vue' || framework === 'svelte';
-}
-
 function formatStaticAttr(attrName: string, value: string, framework: IconFramework): string {
-  if (framework === 'vue' || framework === 'svelte') {
-    return ` ${attrName}="${escapeHtmlAttr(value)}"`;
-  }
-
-  return ` ${attrName}=${JSON.stringify(value)}`;
+  return framework === 'vue' || framework === 'svelte'
+    ? ` ${attrName}="${value.replace(/"/g, '&quot;')}"`
+    : ` ${attrName}=${JSON.stringify(value)}`;
 }
 
 function formatDynamicAttr(attrName: string, expr: string, framework: IconFramework): string {
-  if (framework === 'vue') {
-    return ` :${attrName}="${escapeVueAttrExpr(expr)}"`;
-  }
-
-  return ` ${attrName}={${expr}}`;
+  return framework === 'vue' ? ` :${attrName}="${expr.replace(/"/g, '\\u0022')}"` : ` ${attrName}={${expr}}`;
 }
 
 function convertSvgAttributeName(name: string): string {
@@ -191,7 +173,7 @@ function convertAttributesToJsx(
   idVar: string,
   framework: IconFramework,
 ): string {
-  const nativeAttrs = usesNativeSvgAttributes(framework);
+  const nativeAttrs = framework !== 'react' && framework !== 'preact';
 
   return rawAttrs.replace(
     ATTR_REGEX,
@@ -258,30 +240,23 @@ export function convertSvgBodyToJsx(body: string, options: SvgToJsxOptions = {})
         STYLE_TAG_REGEX,
         (_full, rawAttrs: string | undefined, cssContent: string) => {
           const convertedAttrs = rawAttrs ? convertAttributesToJsx(rawAttrs, definedIds, idVar, framework) : '';
-          let contentExpr = JSON.stringify(cssContent);
-          let hasScopedCss = false;
-
-          if (definedIds.size > 0 && cssContent.includes('url(')) {
-            const rewritten = rewriteUrlRefsToTemplate(cssContent, definedIds, idVar);
-
-            if (rewritten.changed) {
-              contentExpr = rewritten.template;
-              hasScopedCss = true;
-            }
-          }
-
+          const rewritten =
+            definedIds.size > 0 && cssContent.includes('url(')
+              ? rewriteUrlRefsToTemplate(cssContent, definedIds, idVar)
+              : { template: '', changed: false };
+          const contentExpr = rewritten.changed ? rewritten.template : JSON.stringify(cssContent);
           const placeholder = `__ICONIFY_GEN_STYLE_${stylePlaceholders.length}__`;
-
-          if (framework === 'vue') {
-            stylePlaceholders.push(`<component :is="'style'"${convertedAttrs}>{{ ${contentExpr} }}</component>`);
-          } else if (framework === 'svelte') {
-            const styleExpr = hasScopedCss
-              ? `\`<style${escapeTemplateLiteral(rawAttrs ?? '')}>${scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar)}</style>\``
-              : JSON.stringify(`<style${rawAttrs ?? ''}>${cssContent}</style>`);
-            stylePlaceholders.push(`{@html ${styleExpr}}`);
-          } else {
-            stylePlaceholders.push(`<style${convertedAttrs}>{${contentExpr}}</style>`);
-          }
+          const styleNode =
+            framework === 'vue'
+              ? `<component :is="'style'"${convertedAttrs}>{{ ${contentExpr} }}</component>`
+              : framework === 'svelte'
+                ? `{@html ${
+                    rewritten.changed
+                      ? `\`<style${escapeTemplateLiteral(rawAttrs ?? '')}>${scopeUrlRefsForRawTemplate(cssContent, definedIds, idVar)}</style>\``
+                      : JSON.stringify(`<style${rawAttrs ?? ''}>${cssContent}</style>`)
+                  }}`
+                : `<style${convertedAttrs}>{${contentExpr}}</style>`;
+          stylePlaceholders.push(styleNode);
 
           return placeholder;
         },

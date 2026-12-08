@@ -3,18 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IconRef } from './types.js';
 
-const SOURCE_EXTENSIONS = new Set([
-  '.ts',
-  '.tsx',
-  '.js',
-  '.jsx',
-  '.mts',
-  '.cts',
-  '.mjs',
-  '.cjs',
-  '.vue',
-  '.svelte',
-]);
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '.vue', '.svelte']);
 const SFC_EXTENSIONS = new Set(['.vue', '.svelte']);
 const SFC_SCRIPT_OR_COMMENT_REGEX =
   /<!--[\s\S]*?-->|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/>|<script(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>([\s\S]*?)<\/script>/gi;
@@ -24,20 +13,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function hasSourceExtension(fileName: string): boolean {
+function hasExtension(fileName: string, extensions: Set<string>): boolean {
   const dot = fileName.lastIndexOf('.');
 
-  if (dot === -1) return false;
-
-  return SOURCE_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+  return dot !== -1 && extensions.has(fileName.slice(dot).toLowerCase());
 }
 
-export function isSfcFile(fileName: string): boolean {
-  const dot = fileName.lastIndexOf('.');
-
-  if (dot === -1) return false;
-
-  return SFC_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+export function hasSourceExtension(fileName: string): boolean {
+  return hasExtension(fileName, SOURCE_EXTENSIONS);
 }
 
 export function extractSfcScriptContent(source: string): string {
@@ -47,9 +30,7 @@ export function extractSfcScriptContent(source: string): string {
   let match: RegExpExecArray | null;
 
   while ((match = SFC_SCRIPT_OR_COMMENT_REGEX.exec(source))) {
-    if (match[1]) {
-      blocks.push(match[1]);
-    }
+    if (match[1]) blocks.push(match[1]);
   }
 
   return blocks.join('\n');
@@ -141,7 +122,7 @@ export function extractIconRefsFromSource(
 ): IconRef[] {
   if (!raw.includes(prefix)) return [];
 
-  const source = filePath && isSfcFile(filePath) ? extractSfcScriptContent(raw) : raw;
+  const source = filePath && hasExtension(filePath, SFC_EXTENSIONS) ? extractSfcScriptContent(raw) : raw;
 
   if (!source.includes(prefix)) return [];
 

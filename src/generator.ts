@@ -80,21 +80,12 @@ function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-function hasGeneratedIconExtension(fileName: string): boolean {
-  const dot = fileName.lastIndexOf('.');
-
-  if (dot === -1) return false;
-
-  return GENERATED_ICON_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
-}
-
 function hasGeneratedHeader(contents: string, header: string): boolean {
-  if (contents.startsWith(header)) return true;
-
-  if (header === DEFAULT_HEADER && contents.startsWith(DEFAULT_HTML_HEADER)) return true;
-  if (header === DEFAULT_HTML_HEADER && contents.startsWith(DEFAULT_HEADER)) return true;
-
-  return false;
+  return (
+    contents.startsWith(header) ||
+    (header === DEFAULT_HEADER && contents.startsWith(DEFAULT_HTML_HEADER)) ||
+    (header === DEFAULT_HTML_HEADER && contents.startsWith(DEFAULT_HEADER))
+  );
 }
 
 async function readTextIfExists(filePath: string): Promise<string | null> {
@@ -222,20 +213,7 @@ export function resolveOptions(options: IconifyGenOptions = {}): ResolvedIconify
     }
   }
 
-  return {
-    cwd,
-    srcDirs,
-    outDir,
-    prefix,
-    format,
-    framework,
-    renderMode,
-    check,
-    fetch,
-    customCollections,
-    ignore,
-    header,
-  };
+  return { cwd, srcDirs, outDir, prefix, format, framework, renderMode, check, fetch, customCollections, ignore, header };
 }
 
 function resolveLocalCollectionPath(set: string, resolvers: NodeRequire[]): string | null {
@@ -515,7 +493,7 @@ async function listUnusedGeneratedIconFiles({
       continue;
     }
 
-    if (!hasGeneratedIconExtension(entry.name)) continue;
+    if (!GENERATED_ICON_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
 
     // Skip reading files that are actively kept — zero wasted syscalls on unchanged icons.
     if (keepPaths.has(resolve(fullPath))) continue;

@@ -16,10 +16,7 @@ export function getDefaultHeader(framework: IconFramework): string {
 }
 
 export function getIconFileExtension(framework: IconFramework, format: IconFormat): string {
-  if (framework === 'vue') return '.vue';
-  if (framework === 'svelte') return '.svelte';
-
-  return `.${format}`;
+  return framework === 'vue' || framework === 'svelte' ? `.${framework}` : `.${format}`;
 }
 
 const RESERVED_IDENTIFIERS = new Set([
@@ -78,178 +75,38 @@ export function toComponentName(iconName: string): string {
   return pascal;
 }
 
-function buildJsxImports({
-  framework,
-  format,
-  hasIds,
-}: {
-  framework: 'react' | 'preact' | 'solid';
-  format: IconFormat;
-  hasIds: boolean;
-}): string {
-  if (framework === 'react') {
-    if (format === 'tsx') {
-      return hasIds
-        ? "import { useId, type SVGProps } from 'react';\n\n"
-        : "import type { SVGProps } from 'react';\n\n";
-    }
-
-    return hasIds ? "import { useId } from 'react';\n\n" : '';
-  }
-
-  if (framework === 'preact') {
-    if (format === 'tsx') {
-      return hasIds
-        ? "import type { JSX } from 'preact';\nimport { useId } from 'preact/hooks';\n\n"
-        : "import type { JSX } from 'preact';\n\n";
-    }
-
-    return hasIds ? "import { useId } from 'preact/hooks';\n\n" : '';
-  }
-
-  // solid
-  if (format === 'tsx') {
-    return hasIds
-      ? "import { createUniqueId, type ComponentProps } from 'solid-js';\n\n"
-      : "import type { ComponentProps } from 'solid-js';\n\n";
-  }
-
-  return hasIds ? "import { createUniqueId } from 'solid-js';\n\n" : '';
-}
-
-function buildJsxPropsSignature(framework: 'react' | 'preact' | 'solid', format: IconFormat): string {
-  if (format !== 'tsx') return 'props';
-
-  if (framework === 'preact') return 'props: JSX.SVGAttributes<SVGSVGElement>';
-  if (framework === 'solid') return "props: ComponentProps<'svg'>";
-
-  return 'props: SVGProps<SVGSVGElement>';
-}
-
-function renderVueFile({
-  body,
-  viewBox,
-  format,
-  renderMode,
-  header,
-}: {
-  body: string;
-  viewBox: string;
-  format: IconFormat;
-  renderMode: RenderMode;
-  header: string;
-}): string {
-  const scriptOpen = format === 'tsx' ? '<script setup lang="ts">' : '<script setup>';
-
-  if (renderMode === 'raw') {
-    const { htmlExpr, hasIds } = scopeRawSvgIds(body);
-    const scriptLines: string[] = [];
-
-    if (hasIds) {
-      scriptLines.push("import { useId } from 'vue';", '', 'const id = useId();');
-    }
-
-    scriptLines.push(`const html = ${htmlExpr};`);
-
-    return `${header}
-${scriptOpen}
-${scriptLines.join('\n')}
-</script>
-
-<template>
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="1em"
-    height="1em"
-    viewBox=${JSON.stringify(viewBox)}
-    v-bind="$attrs"
-    v-html="html"
-  />
-</template>
-`;
-  }
-
-  const { jsx: templateBody, hasIds } = convertSvgBodyToJsx(body, { framework: 'vue' });
-  const scriptBlock = hasIds
-    ? `${scriptOpen}\nimport { useId } from 'vue';\n\nconst id = useId();\n</script>`
-    : `${scriptOpen}</script>`;
-
-  return `${header}
-${scriptBlock}
-
-<template>
-  <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} v-bind="$attrs">
-    ${templateBody}
-  </svg>
-</template>
-`;
-}
-
-function renderSvelteFile({
-  body,
-  viewBox,
-  format,
-  renderMode,
-  header,
-}: {
-  body: string;
-  viewBox: string;
-  format: IconFormat;
-  renderMode: RenderMode;
-  header: string;
-}): string {
-  const scriptOpen = format === 'tsx' ? '<script lang="ts">' : '<script>';
-
-  if (renderMode === 'raw') {
-    const { htmlExpr, hasIds } = scopeRawSvgIds(body);
-    const scriptLines: string[] = [];
-
-    if (format === 'tsx') {
-      scriptLines.push("import type { SVGAttributes } from 'svelte/elements';", '', 'let props: SVGAttributes<SVGSVGElement> = $props();');
-    } else {
-      scriptLines.push('let props = $props();');
-    }
-
-    if (hasIds) {
-      scriptLines.push('const id = $props.id();');
-    }
-
-    scriptLines.push(`const html = ${htmlExpr};`);
-
-    return `${header}
-${scriptOpen}
-${scriptLines.join('\n')}
-</script>
-
-<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} {...props}>
-  {@html html}
-</svg>
-`;
-  }
-
-  const { jsx: templateBody, hasIds } = convertSvgBodyToJsx(body, { framework: 'svelte' });
-  const scriptLines: string[] = [];
-
-  if (format === 'tsx') {
-    scriptLines.push("import type { SVGAttributes } from 'svelte/elements';", '', 'let props: SVGAttributes<SVGSVGElement> = $props();');
-  } else {
-    scriptLines.push('let props = $props();');
-  }
-
-  if (hasIds) {
-    scriptLines.push('const id = $props.id();');
-  }
-
-  return `${header}
-${scriptOpen}
-${scriptLines.join('\n')}
-</script>
-
-<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} {...props}>
-  ${templateBody}
-</svg>
-`;
-}
+const JSX_FRAMEWORKS = {
+  react: {
+    propsType: 'SVGProps<SVGSVGElement>',
+    idHook: 'useId()',
+    imports: {
+      tsx: ["import type { SVGProps } from 'react';\n\n", "import { useId, type SVGProps } from 'react';\n\n"],
+      jsx: ['', "import { useId } from 'react';\n\n"],
+    },
+  },
+  preact: {
+    propsType: 'JSX.SVGAttributes<SVGSVGElement>',
+    idHook: 'useId()',
+    imports: {
+      tsx: [
+        "import type { JSX } from 'preact';\n\n",
+        "import type { JSX } from 'preact';\nimport { useId } from 'preact/hooks';\n\n",
+      ],
+      jsx: ['', "import { useId } from 'preact/hooks';\n\n"],
+    },
+  },
+  solid: {
+    propsType: "ComponentProps<'svg'>",
+    idHook: 'createUniqueId()',
+    imports: {
+      tsx: [
+        "import type { ComponentProps } from 'solid-js';\n\n",
+        "import { createUniqueId, type ComponentProps } from 'solid-js';\n\n",
+      ],
+      jsx: ['', "import { createUniqueId } from 'solid-js';\n\n"],
+    },
+  },
+} as const;
 
 export function renderIconFile({
   ref,
@@ -269,55 +126,55 @@ export function renderIconFile({
   framework?: IconFramework;
 }): string {
   const resolvedHeader = header ?? getDefaultHeader(framework);
+  const viewBoxAttr = JSON.stringify(viewBox);
+  const raw = renderMode === 'raw' ? scopeRawSvgIds(body) : null;
+  const converted = raw ? null : convertSvgBodyToJsx(body, { framework });
+  const hasIds = raw?.hasIds ?? converted?.hasIds ?? false;
+  const templateBody = converted?.jsx ?? '';
 
   if (framework === 'vue') {
-    return renderVueFile({ body, viewBox, format, renderMode, header: resolvedHeader });
+    const scriptOpen = format === 'tsx' ? '<script setup lang="ts">' : '<script setup>';
+    const scriptLines = [
+      ...(hasIds ? ["import { useId } from 'vue';", '', 'const id = useId();'] : []),
+      ...(raw ? [`const html = ${raw.htmlExpr};`] : []),
+    ];
+    const scriptBlock =
+      scriptLines.length > 0 ? `${scriptOpen}\n${scriptLines.join('\n')}\n</script>` : `${scriptOpen}</script>`;
+    const svg = raw
+      ? `<svg\n    xmlns="http://www.w3.org/2000/svg"\n    width="1em"\n    height="1em"\n    viewBox=${viewBoxAttr}\n    v-bind="$attrs"\n    v-html="html"\n  />`
+      : `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} v-bind="$attrs">\n    ${templateBody}\n  </svg>`;
+
+    return `${resolvedHeader}\n${scriptBlock}\n\n<template>\n  ${svg}\n</template>\n`;
   }
 
   if (framework === 'svelte') {
-    return renderSvelteFile({ body, viewBox, format, renderMode, header: resolvedHeader });
+    const scriptOpen = format === 'tsx' ? '<script lang="ts">' : '<script>';
+    const scriptLines = [
+      ...(format === 'tsx'
+        ? ["import type { SVGAttributes } from 'svelte/elements';", '', 'let props: SVGAttributes<SVGSVGElement> = $props();']
+        : ['let props = $props();']),
+      ...(hasIds ? ['const id = $props.id();'] : []),
+      ...(raw ? [`const html = ${raw.htmlExpr};`] : []),
+    ];
+
+    return `${resolvedHeader}\n${scriptOpen}\n${scriptLines.join('\n')}\n</script>\n\n<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} {...props}>\n  ${raw ? '{@html html}' : templateBody}\n</svg>\n`;
   }
 
+  const target = JSX_FRAMEWORKS[framework];
   const component = toComponentName(ref.name);
-  const propsSignature = buildJsxPropsSignature(framework, format);
-  const idHookCall = framework === 'solid' ? 'createUniqueId()' : 'useId()';
+  const propsSignature = format === 'tsx' ? `props: ${target.propsType}` : 'props';
+  const imports = target.imports[format][hasIds ? 1 : 0];
+  const idHook = hasIds ? `  const id = ${target.idHook};\n\n` : '';
   const displayNameFooter =
     framework === 'react' ? `\n${component}.displayName = ${JSON.stringify(`${ref.set}:${ref.name}`)};\n` : '';
+  const rawProp = raw
+    ? framework === 'solid'
+      ? `innerHTML={${raw.htmlExpr}}`
+      : `dangerouslySetInnerHTML={{ __html: ${raw.htmlExpr} }}`
+    : '';
+  const svg = raw
+    ? `<svg\n      xmlns="http://www.w3.org/2000/svg"\n      width="1em"\n      height="1em"\n      viewBox=${viewBoxAttr}\n      {...props}\n      ${rawProp}\n    />`
+    : `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${viewBoxAttr} {...props}>\n      ${templateBody}\n    </svg>`;
 
-  if (renderMode === 'raw') {
-    const { htmlExpr, hasIds } = scopeRawSvgIds(body);
-    const imports = buildJsxImports({ framework, format, hasIds });
-    const idHook = hasIds ? `  const id = ${idHookCall};\n\n` : '';
-    const rawProp =
-      framework === 'solid' ? `innerHTML={${htmlExpr}}` : `dangerouslySetInnerHTML={{ __html: ${htmlExpr} }}`;
-
-    return `${resolvedHeader}
-${imports}export default function ${component}(${propsSignature}) {
-${idHook}  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width="1em"
-      height="1em"
-      viewBox=${JSON.stringify(viewBox)}
-      {...props}
-      ${rawProp}
-    />
-  );
-}
-${displayNameFooter}`;
-  }
-
-  const { jsx: jsxBody, hasIds } = convertSvgBodyToJsx(body, { framework });
-  const imports = buildJsxImports({ framework, format, hasIds });
-  const idHook = hasIds ? `  const id = ${idHookCall};\n\n` : '';
-
-  return `${resolvedHeader}
-${imports}export default function ${component}(${propsSignature}) {
-${idHook}  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox=${JSON.stringify(viewBox)} {...props}>
-      ${jsxBody}
-    </svg>
-  );
-}
-${displayNameFooter}`;
+  return `${resolvedHeader}\n${imports}export default function ${component}(${propsSignature}) {\n${idHook}  return (\n    ${svg}\n  );\n}\n${displayNameFooter}`;
 }
