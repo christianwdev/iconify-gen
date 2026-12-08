@@ -4,12 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import {
   convertSvgBodyToJsx,
   createIncrementalSyncer,
   damerauLevenshteinDistance,
   DEFAULT_HEADER,
+  defineConfig,
   extractIconRefsFromSource,
   formatBytes,
   formatIconLocations,
@@ -18,14 +20,18 @@ import {
   formatSummary,
   generateIcons,
   inspectIcons,
+  loadConfig,
+  loadConfigAsync,
   normalizeSvgCurrentColor,
   renderIconFile,
+  resolveOptionsAsync,
   scanFileForIcons,
   scanIconImports,
   scanIconImportsAsync,
   suggestIconNames,
   svgBodyToJsx,
   toComponentName,
+  watchIcons,
 } from '../src/index.js';
 import type { InspectIconsResult } from '../src/index.js';
 import { withIconifyGen } from '../src/next.js';
@@ -1028,6 +1034,9 @@ describe('framework integrations & CLI', () => {
           "const direct = require('./dist/next.js');",
           'console.log(JSON.stringify({',
           '  generateIcons: typeof main.generateIcons,',
+          '  defineConfig: typeof main.defineConfig,',
+          '  loadConfigAsync: typeof main.loadConfigAsync,',
+          '  resolveOptionsAsync: typeof main.resolveOptionsAsync,',
           '  inspectIcons: typeof main.inspectIcons,',
           '  iconifyGen: typeof vite.iconifyGen,',
           '  withIconifyGen: typeof next.withIconifyGen,',
@@ -1040,6 +1049,9 @@ describe('framework integrations & CLI', () => {
 
     assert.deepEqual(JSON.parse(output.trim()), {
       generateIcons: 'function',
+      defineConfig: 'function',
+      loadConfigAsync: 'function',
+      resolveOptionsAsync: 'function',
       inspectIcons: 'function',
       iconifyGen: 'function',
       withIconifyGen: 'function',
@@ -1203,6 +1215,390 @@ describe('async scanner & incremental syncer', () => {
     assert.equal(recovered.total, 1);
     assert.equal(existsSync(join(root, 'src', 'icons', 'brand', 'logo.tsx')), false);
     assert.equal(existsSync(join(root, 'src', 'icons', 'mdi', 'check.tsx')), true);
+  });
+});
+
+describe('JS/TS config files, defineConfig, live reload & transformSvg', () => {
+  it('defineConfig returns the exact config object with full option typing', () => {
+    const config = defineConfig({
+      src: 'src',
+      outDir: 'src/icons',
+      prefix: '~icons',
+      format: 'tsx',
+      renderMode: 'jsx',
+      transformSvg: (svg, ctx) => `${svg}<!-- ${ctx.set}:${ctx.name}:${ctx.source} -->`,
+    });
+
+    assert.equal(config.prefix, '~icons');
+    assert.equal(typeof config.transformSvg, 'function');
+  });
+
+  it('resolves configs in priority order (.ts > .mts > .mjs > .js > .cjs > .json > package.json) while keeping loadConfig sync-compatible', async () => {
+    const root = createTempProject();
+
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'test-app', iconifyGen: { prefix: '~pkg' } }),
+    );
+    assert.equal(loadConfig(root).prefix, '~pkg');
+    assert.equal((await loadConfigAsync(root)).prefix, '~pkg');
+
+    writeFileSync(join(root, 'iconify-gen.config.json'), JSON.stringify({ prefix: '~json' }));
+    assert.equal(loadConfig(root).prefix, '~json');
+    assert.equal((await loadConfigAsync(root)).prefix, '~json');
+
+    writeFileSync(join(root, 'iconify-gen.config.cjs'), "module.exports = { prefix: '~cjs' };\n");
+    assert.equal(loadConfig(root).prefix, '~json'); // sync loadConfig stays JSON/package.json compatible
+    assert.equal((await loadConfigAsync(root)).prefix, '~cjs');
+
+    writeFileSync(join(root, 'iconify-gen.config.js'), "export default { prefix: '~js' };\n");
+    assert.equal((await loadConfigAsync(root)).prefix, '~js');
+
+    writeFileSync(join(root, 'iconify-gen.config.mjs'), "export default { prefix: '~mjs' };\n");
+    assert.equal((await loadConfigAsync(root)).prefix, '~mjs');
+
+    writeFileSync(
+      join(root, 'iconify-gen.config.mts'),
+      "const prefix: string = '~mts';\nexport default { prefix };\n",
+    );
+    assert.equal((await loadConfigAsync(root)).prefix, '~mts');
+
+    writeFileSync(
+      join(root, 'iconify-gen.config.ts'),
+      "const prefix: string = '~ts';\nexport default { prefix };\n",
+    );
+    assert.equal((await loadConfigAsync(root)).prefix, '~ts');
+  });
+
+  it('loads .mjs and .ts configs (including defineConfig & async function exports) and generates icons in both Bun and Node', async () => {
+    const root = createTempProject();
+    const indexModuleUrl = pathToFileURL(resolve(process.cwd(), 'src', 'index.ts')).href;
+
+    writeFileSync(
+      join(root, 'iconify-gen.config.ts'),
+      `
+        import { defineConfig } from ${JSON.stringify(indexModuleUrl)};
+
+        const header: string = '/* ts-config */';
+
+        export default defineConfig({
+          prefix: '~ts-icons',
+          header,
+          transformSvg(svg: string, ctx) {
+            return svg.replace('<path ', \`<path data-ctx="\${ctx.set}:\${ctx.name}:\${ctx.source}" \`);
+          },
+        });
+      `,
+    );
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~ts-icons/mdi/home';\n");
+
+    const resolved = await resolveOptionsAsync({ cwd: root });
+    assert.equal(resolved.prefix, '~ts-icons');
+    assert.equal(resolved.header, '/* ts-config */');
+    assert.equal(typeof resolved.transformSvg, 'function');
+
+    const result = await generateIcons({ cwd: root });
+    assert.equal(result.written, 1);
+
+    const homeTsx = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(homeTsx.startsWith('/* ts-config */'));
+    assert.ok(homeTsx.includes('data-ctx="mdi:home:local"'));
+    assertValidTsx(homeTsx, 'home.tsx');
+
+    // Async factory export in .mjs config
+    rmSync(join(root, 'iconify-gen.config.ts'));
+    writeFileSync(
+      join(root, 'iconify-gen.config.mjs'),
+      `
+        export default async () => ({
+          prefix: '~mjs-icons',
+          header: '/* mjs-factory */',
+        });
+      `,
+    );
+    writeFileSync(join(root, 'src', 'App.tsx'), "import Check from '~mjs-icons/mdi/check';\n");
+
+    const mjsResult = await generateIcons({ cwd: root });
+    assert.equal(mjsResult.written, 1);
+    assert.ok(readFileSync(join(root, 'src', 'icons', 'mdi', 'check.tsx'), 'utf8').startsWith('/* mjs-factory */'));
+
+    // Verify Node runtime executes CLI with .mjs (all Node versions) and .ts (Node >= 22.18 / 23.6+ default strip-types)
+    const distCliPath = resolve(process.cwd(), 'dist', 'cli.js');
+    const distIndexUrl = pathToFileURL(resolve(process.cwd(), 'dist', 'index.js')).href;
+
+    if (existsSync(distCliPath)) {
+      const nodeMjsRoot = createTempProject();
+      writeFileSync(
+        join(nodeMjsRoot, 'iconify-gen.config.mjs'),
+        `
+          import { defineConfig } from ${JSON.stringify(distIndexUrl)};
+          export default defineConfig({
+            transformSvg(svg) {
+              return svg.replace('<path ', '<path data-runtime="node-mjs" ');
+            },
+          });
+        `,
+      );
+      writeFileSync(join(nodeMjsRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+      const mjsCliOut = execFileSync('node', [distCliPath], { cwd: nodeMjsRoot, encoding: 'utf8' });
+      assert.ok(mjsCliOut.includes('1 written'));
+      assert.ok(readFileSync(join(nodeMjsRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8').includes('data-runtime="node-mjs"'));
+
+      const nodeVersion = execFileSync('node', ['-p', 'process.versions.node'], { encoding: 'utf8' }).trim();
+      const [nodeMajorStr, nodeMinorStr] = nodeVersion.split('.');
+      const nodeMajor = Number(nodeMajorStr);
+      const nodeMinor = Number(nodeMinorStr);
+      const nodeHasDefaultTs =
+        nodeMajor >= 24 || (nodeMajor === 23 && nodeMinor >= 6) || (nodeMajor === 22 && nodeMinor >= 18);
+
+      const nodeTsRoot = createTempProject();
+      writeFileSync(
+        join(nodeTsRoot, 'iconify-gen.config.ts'),
+        `
+          import { defineConfig } from ${JSON.stringify(distIndexUrl)};
+          const tag: string = 'node-ts';
+          export default defineConfig({
+            transformSvg(svg: string) {
+              return svg.replace('<path ', \`<path data-runtime="\${tag}" \`);
+            },
+          });
+        `,
+      );
+      writeFileSync(join(nodeTsRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+      const assertTsUnsupportedError = (error: unknown): boolean => {
+        const stderr = (error as { stderr?: string })?.stderr ?? '';
+        assert.match(stderr, /Cannot load TypeScript config "iconify-gen\.config\.ts" on Node/);
+        assert.match(stderr, /Node >= 22\.6/);
+        return true;
+      };
+
+      if (nodeHasDefaultTs) {
+        const tsCliOut = execFileSync('node', [distCliPath], { cwd: nodeTsRoot, encoding: 'utf8' });
+        assert.ok(tsCliOut.includes('1 written'));
+        assert.ok(readFileSync(join(nodeTsRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8').includes('data-runtime="node-ts"'));
+
+        // Verify clear error message when Node strip-types is disabled
+        assert.throws(
+          () => {
+            execFileSync(
+              'node',
+              [
+                '--no-experimental-strip-types',
+                '-e',
+                `import(${JSON.stringify(distIndexUrl)}).then(m => m.loadConfigAsync(${JSON.stringify(nodeTsRoot)})).catch(e => { console.error(e.message); process.exit(2); })`,
+              ],
+              { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+          },
+          assertTsUnsupportedError,
+        );
+      } else {
+        // On older Node versions (e.g. Node 20), running CLI with a .ts config reports the clear upgrade error directly
+        assert.throws(
+          () => {
+            execFileSync('node', [distCliPath], {
+              cwd: nodeTsRoot,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          },
+          assertTsUnsupportedError,
+        );
+      }
+    }
+  });
+
+  it('reloads edited .mjs, .ts, and .cjs configs live via createIncrementalSyncer and watchIcons', async () => {
+    // 1. createIncrementalSyncer cache-busting across .ts, .mjs, and .cjs
+    for (const ext of ['ts', 'mjs', 'cjs'] as const) {
+      const root = createTempProject();
+      const configPath = join(root, `iconify-gen.config.${ext}`);
+      const makeConfig = (color: string) =>
+        ext === 'cjs'
+          ? `module.exports = { transformSvg: (svg) => svg.replaceAll('currentColor', '${color}') };\n`
+          : ext === 'ts'
+            ? `const color: string = '${color}';\nexport default { transformSvg: (svg: string): string => svg.replaceAll('currentColor', color) };\n`
+            : `export default { transformSvg: (svg) => svg.replaceAll('currentColor', '${color}') };\n`;
+
+      writeFileSync(configPath, makeConfig('#111111'));
+      writeFileSync(join(root, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+      const syncer = createIncrementalSyncer({ cwd: root });
+      const first = await syncer.fullSync();
+      assert.equal(first.written, 1);
+
+      const iconPath = join(root, 'src', 'icons', 'mdi', 'home.tsx');
+      assert.ok(readFileSync(iconPath, 'utf8').includes('fill="#111111"'));
+
+      // Overwrite with same byte length within the same millisecond to prove cache-busting works reliably
+      writeFileSync(configPath, makeConfig('#222222'));
+      const reloaded = await syncer.syncPaths([configPath]);
+      assert.equal(reloaded.written, 1);
+      assert.ok(readFileSync(iconPath, 'utf8').includes('fill="#222222"'));
+    }
+
+    // 2. watchIcons detects live edits to iconify-gen.config.mjs on disk and regenerates automatically
+    const watchRoot = createTempProject();
+    const watchConfigPath = join(watchRoot, 'iconify-gen.config.mjs');
+    const watchIconPath = join(watchRoot, 'src', 'icons', 'mdi', 'home.tsx');
+
+    writeFileSync(
+      watchConfigPath,
+      "export default { transformSvg: (svg) => svg.replaceAll('currentColor', '#aaaaaa') };\n",
+    );
+    writeFileSync(join(watchRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+    let resolveInitial!: () => void;
+    let resolveReload!: () => void;
+    const initialDone = new Promise<void>(r => {
+      resolveInitial = r;
+    });
+    const reloadDone = new Promise<void>(r => {
+      resolveReload = r;
+    });
+    let syncCount = 0;
+    const errors: unknown[] = [];
+
+    const handle = watchIcons({
+      cwd: watchRoot,
+      debounceMs: 25,
+      onSync: () => {
+        syncCount += 1;
+        if (syncCount === 1) {
+          resolveInitial();
+        } else if (existsSync(watchIconPath) && readFileSync(watchIconPath, 'utf8').includes('fill="#bbbbbb"')) {
+          resolveReload();
+        }
+      },
+      onError: err => errors.push(err),
+    });
+
+    try {
+      await Promise.race([
+        initialDone,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for initial watch sync')), 3000)),
+      ]);
+      assert.ok(readFileSync(watchIconPath, 'utf8').includes('fill="#aaaaaa"'));
+
+      writeFileSync(
+        watchConfigPath,
+        "export default { transformSvg: (svg) => svg.replaceAll('currentColor', '#bbbbbb') };\n",
+      );
+
+      await Promise.race([
+        reloadDone,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for config reload sync')), 3000)),
+      ]);
+      assert.deepEqual(errors, []);
+      assert.ok(readFileSync(watchIconPath, 'utf8').includes('fill="#bbbbbb"'));
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('runs sync and async transformSvg hooks across local, fetch, and custom sources before JSX conversion and ID scoping', async () => {
+    const root = createTempProject();
+    const svgDir = join(root, 'svg');
+    mkdirSync(svgDir, { recursive: true });
+    writeFileSync(
+      join(svgDir, 'badge.svg'),
+      '<svg viewBox="0 0 24 24"><title>Drop Me</title><path fill="#000" d="M2 2h20v20H2z"/></svg>',
+    );
+    writeFileSync(
+      join(root, 'src', 'App.tsx'),
+      `
+        import Home from '~icons/mdi/home';
+        import Spark from '~icons/remote-set/spark';
+        import Badge from '~icons/brand/badge';
+      `,
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          prefix: 'remote-set',
+          width: 24,
+          height: 24,
+          icons: {
+            spark: { body: '<path stroke-width="2" fill="#000" d="M12 2L14 10L22 12L14 14L12 22L10 14L2 12L10 10Z"/>' },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+
+    const seen: Array<{ set: string; name: string; source: string }> = [];
+
+    const res = await generateIcons({
+      cwd: root,
+      fetch: true,
+      customCollections: { brand: './svg' },
+      async transformSvg(svg, ctx) {
+        await Promise.resolve();
+        seen.push(ctx);
+        const stripped = svg.replace(/<title>[\s\S]*?<\/title>/g, '');
+        const recolored = stripped.replaceAll('fill="#000"', 'fill="currentColor"');
+
+        if (ctx.source === 'custom') {
+          return `<defs><linearGradient id="accent"><stop offset="0%"/></linearGradient></defs>${recolored.replace('<path ', '<path fill="url(#accent)" stroke-linecap="round" ')}`;
+        }
+
+        return recolored.replace('<path ', `<path data-source="${ctx.source}" vector-effect="non-scaling-stroke" `);
+      },
+    });
+
+    assert.equal(res.written, 3);
+    assert.equal(res.fetched, 1);
+
+    seen.sort((a, b) => `${a.set}:${a.name}`.localeCompare(`${b.set}:${b.name}`));
+    assert.deepEqual(seen, [
+      { set: 'brand', name: 'badge', source: 'custom' },
+      { set: 'mdi', name: 'home', source: 'local' },
+      { set: 'remote-set', name: 'spark', source: 'fetch' },
+    ]);
+
+    const homeOut = readFileSync(join(root, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(homeOut.includes('data-source="local"'));
+    assert.ok(homeOut.includes('vectorEffect="non-scaling-stroke"'));
+    assertValidTsx(homeOut, 'home.tsx');
+
+    const sparkOut = readFileSync(join(root, 'src', 'icons', 'remote-set', 'spark.tsx'), 'utf8');
+    assert.ok(sparkOut.includes('data-source="fetch"'));
+    assert.ok(sparkOut.includes('fill="currentColor"'));
+    assert.ok(sparkOut.includes('strokeWidth="2"'));
+    assertValidTsx(sparkOut, 'spark.tsx');
+
+    const badgeOut = readFileSync(join(root, 'src', 'icons', 'brand', 'badge.tsx'), 'utf8');
+    assert.equal(badgeOut.includes('Drop Me'), false);
+    assert.ok(badgeOut.includes('strokeLinecap="round"'));
+    assert.ok(badgeOut.includes('const id = useId();'));
+    assert.ok(badgeOut.includes('id={`${id}-accent`}'));
+    assert.ok(badgeOut.includes('fill={`url(#${id}-accent)`}'));
+    assertValidTsx(badgeOut, 'badge.tsx');
+
+    // Sync transformSvg in raw renderMode + non-string validation
+    const rawRoot = createTempProject();
+    writeFileSync(join(rawRoot, 'src', 'App.tsx'), "import Home from '~icons/mdi/home';\n");
+
+    await generateIcons({
+      cwd: rawRoot,
+      renderMode: 'raw',
+      transformSvg: svg => svg.replace('currentColor', '#123456'),
+    });
+    const rawHome = readFileSync(join(rawRoot, 'src', 'icons', 'mdi', 'home.tsx'), 'utf8');
+    assert.ok(rawHome.includes('#123456'));
+    assert.ok(rawHome.includes('dangerouslySetInnerHTML'));
+    assertValidTsx(rawHome, 'home-raw.tsx');
+
+    await assert.rejects(
+      () =>
+        generateIcons({
+          cwd: rawRoot,
+          transformSvg: (() => undefined) as unknown as (svg: string) => string,
+        }),
+      /transformSvg for "mdi:home" must return a string/,
+    );
   });
 });
 

@@ -2,6 +2,16 @@ export type IconFormat = 'tsx' | 'jsx';
 
 export type RenderMode = 'jsx' | 'raw';
 
+export type IconSource = 'local' | 'fetch' | 'custom';
+
+export type SvgTransformContext = {
+  set: string;
+  name: string;
+  source: IconSource;
+};
+
+export type SvgTransform = (svg: string, ctx: SvgTransformContext) => string | Promise<string>;
+
 export type SizeMode = 'square' | 'aspect';
 
 export type DefaultSvgProps = Record<string, string | number | boolean>;
@@ -46,6 +56,7 @@ export type IconifyGenOptions = {
   forwardRef?: boolean;
   ignore?: string[];
   header?: string;
+  transformSvg?: SvgTransform;
 };
 
 export type ResolvedIconifyGenOptions = {
@@ -65,6 +76,7 @@ export type ResolvedIconifyGenOptions = {
   forwardRef: boolean;
   ignore: Set<string>;
   header: string;
+  transformSvg?: SvgTransform;
 };
 
 export type GenerateIconsResult = {
