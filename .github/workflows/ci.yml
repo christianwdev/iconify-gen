@@ -36,7 +36,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run build
-      - run: bun test
+      - run: bun run test
+      - run: bun run test:e2e
       - run: node dist/cli.js --help
       - name: Verify Node CJS require() exports
         run: node -e "const main = require('iconify-gen'); const vite = require('iconify-gen/vite'); const next = require('iconify-gen/next'); if (typeof main.generateIcons !== 'function' || typeof vite.iconifyGen !== 'function' || typeof next.withIconifyGen !== 'function') { throw new Error('CJS export smoke check failed'); }"

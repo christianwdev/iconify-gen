@@ -57,8 +57,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "check": "bun run typecheck && bun run build && bun run test",
+    "test": "bun test test/iconify-gen.test.ts",
+    "test:e2e": "bun run build && bun test test/e2e",
+    "test:all": "bun run build && bun test",
+    "check": "bun run typecheck && bun run build && bun test",
     "prepublishOnly": "bun run check"
   },
   "dependencies": {
@@ -68,6 +70,16 @@
     "@iconify-json/mdi": "^1.2.3",
     "@iconify/types": "^2.0.0",
     "@types/node": "^22.15.3",
-    "typescript": "^5.8.3"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "preact": "^11.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "solid-js": "1",
+    "svelte": "^5.60.2",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.2",
+    "vue": "^3.5.47",
+    "vue-tsc": "^3"
   }
 }
