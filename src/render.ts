@@ -94,7 +94,7 @@ const JSX_FRAMEWORKS = {
     },
   },
   preact: {
-    propsType: 'JSX.SVGAttributes<SVGSVGElement>',
+    propsType: "JSX.IntrinsicElements['svg']",
     idHook: 'useId()',
     imports: {
       tsx: [
@@ -275,15 +275,18 @@ export function renderBarrelFile({
   barrelPath,
   format,
   header,
+  framework = 'react',
 }: {
   refs: readonly IconRef[];
   outDir: string;
   barrelPath: string;
   format: IconFormat;
   header: string;
+  framework?: IconFramework;
 }): string {
   const ext = barrelPath.toLowerCase();
   const isTs = /\.[mc]?tsx?$/.test(ext) || (!/\.[mc]?jsx?$/.test(ext) && format === 'tsx');
+  const importExt = framework === 'vue' || framework === 'svelte' ? `.${framework}` : '';
   const fromDir = dirname(barrelPath);
   const usedNames = new Set(BARREL_RESERVED_EXPORTS);
 
@@ -303,7 +306,7 @@ export function renderBarrelFile({
     usedNames.add(identifier);
 
     const rel = relative(fromDir, join(outDir, ref.set, ref.name)).replace(/\\/g, '/');
-    const importPath = /^\.\.?\//.test(rel) ? rel : `./${rel}`;
+    const importPath = `${/^\.\.?\//.test(rel) ? rel : `./${rel}`}${importExt}`;
 
     imports.push(`import ${identifier} from '${importPath}';`);
     names.push(identifier);
@@ -319,18 +322,30 @@ export function renderBarrelFile({
   return `${header}\n${importsBlock}export const icons = ${mapBody}${tail}`;
 }
 
-const DTS_MODULE_BODY =
-  "  import type { ComponentType, SVGProps } from 'react';\n  const Icon: ComponentType<SVGProps<SVGSVGElement>>;\n  export default Icon;";
+const DTS_MODULE_BODY_BY_FRAMEWORK: Record<IconFramework, string> = {
+  react:
+    "  import type { ComponentType, SVGProps } from 'react';\n  const Icon: ComponentType<SVGProps<SVGSVGElement>>;\n  export default Icon;",
+  preact:
+    "  import type { FunctionComponent, JSX } from 'preact';\n  const Icon: FunctionComponent<JSX.IntrinsicElements['svg']>;\n  export default Icon;",
+  solid:
+    "  import type { Component, ComponentProps } from 'solid-js';\n  const Icon: Component<ComponentProps<'svg'>>;\n  export default Icon;",
+  vue: "  import type { FunctionalComponent, SVGAttributes } from 'vue';\n  const Icon: FunctionalComponent<SVGAttributes>;\n  export default Icon;",
+  svelte:
+    "  import type { Component } from 'svelte';\n  import type { SVGAttributes } from 'svelte/elements';\n  const Icon: Component<SVGAttributes<SVGSVGElement>>;\n  export default Icon;",
+};
 
 export function renderDtsFile({
   refs,
   prefix,
   header,
+  framework = 'react',
 }: {
   refs: readonly IconRef[];
   prefix: string;
   header: string;
+  framework?: IconFramework;
 }): string {
+  const moduleBody = DTS_MODULE_BODY_BY_FRAMEWORK[framework];
   const esc = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const base = esc(prefix.replace(/\/+$/, ''));
   const seen = new Set<string>();
@@ -350,10 +365,10 @@ export function renderDtsFile({
   const blocks: string[] = [];
 
   for (const ref of unique) {
-    blocks.push(`declare module '${base}/${esc(ref.set)}/${esc(ref.name)}' {\n${DTS_MODULE_BODY}\n}`);
+    blocks.push(`declare module '${base}/${esc(ref.set)}/${esc(ref.name)}' {\n${moduleBody}\n}`);
   }
 
-  blocks.push(`declare module '${base}/*' {\n${DTS_MODULE_BODY}\n}`);
+  blocks.push(`declare module '${base}/*' {\n${moduleBody}\n}`);
 
   return `${header}\n\n${blocks.join('\n\n')}\n`;
 }
