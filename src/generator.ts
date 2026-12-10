@@ -1131,6 +1131,7 @@ async function syncDtsFileAsync({
     refs: customRefs.length > 0 ? [...refs, ...customRefs] : refs,
     prefix: resolved.prefix,
     header: jsHeader,
+    framework: resolved.framework,
   });
 
   const existing = await readTextIfExists(resolved.dts);
@@ -1184,6 +1185,7 @@ async function syncBarrelFile({
     barrelPath,
     format: resolved.format,
     header: barrelHeader,
+    framework: resolved.framework,
   });
 
   if ((existing ? existing.replace(/\r\n/g, '\n') : '') === contents) return 'unchanged';

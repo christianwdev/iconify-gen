@@ -3468,7 +3468,7 @@ describe('multi-framework targets', () => {
     assert.ok(preactPlain.includes("import type { JSX } from 'preact';"));
     assert.equal(preactPlain.includes('preact/hooks'), false);
     assert.equal(preactPlain.includes('useId'), false);
-    assert.ok(preactPlain.includes('export default function Home(props: JSX.SVGAttributes<SVGSVGElement>)'));
+    assert.ok(preactPlain.includes("export default function Home(props: JSX.IntrinsicElements['svg'])"));
     assert.ok(preactPlain.includes('className="a"'));
     assert.ok(preactPlain.includes('fillRule="evenodd"'));
     assertValidTsx(preactPlain, 'preact-home.tsx');
@@ -3853,5 +3853,55 @@ import Bell from '~icons/mdi/bell.svelte';
       () => execFileSync(process.execPath, [cliPath, '--framework', 'angular'], { cwd: root, stdio: 'pipe' }),
       /status 1|Command failed/i,
     );
+  });
+
+  it('framework-aware barrel extensions and ambient .d.ts module types', async () => {
+    const cases: Array<{
+      framework: 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
+      expectedBarrelImport: string;
+      expectedDtsSnippet: string;
+    }> = [
+      {
+        framework: 'react',
+        expectedBarrelImport: "import MdiHome from './mdi/home';",
+        expectedDtsSnippet: "import type { ComponentType, SVGProps } from 'react';",
+      },
+      {
+        framework: 'preact',
+        expectedBarrelImport: "import MdiHome from './mdi/home';",
+        expectedDtsSnippet: "import type { FunctionComponent, JSX } from 'preact';",
+      },
+      {
+        framework: 'solid',
+        expectedBarrelImport: "import MdiHome from './mdi/home';",
+        expectedDtsSnippet: "import type { Component, ComponentProps } from 'solid-js';",
+      },
+      {
+        framework: 'vue',
+        expectedBarrelImport: "import MdiHome from './mdi/home.vue';",
+        expectedDtsSnippet: "import type { FunctionalComponent, SVGAttributes } from 'vue';",
+      },
+      {
+        framework: 'svelte',
+        expectedBarrelImport: "import MdiHome from './mdi/home.svelte';",
+        expectedDtsSnippet: "import type { Component } from 'svelte';",
+      },
+    ];
+
+    for (const c of cases) {
+      const root = createTempProject();
+      writeFileSync(join(root, 'src', 'App.tsx'), `import Home from '~icons/mdi/home';\nexport { Home };\n`);
+
+      await generateIcons({ cwd: root, framework: c.framework, barrel: true, dts: true });
+
+      const barrel = readFileSync(join(root, 'src', 'icons', 'index.ts'), 'utf8');
+      const dts = readFileSync(join(root, 'src', 'icons', 'iconify-gen.d.ts'), 'utf8');
+
+      assert.ok(barrel.includes(c.expectedBarrelImport), `${c.framework} barrel should include ${c.expectedBarrelImport}`);
+      assert.ok(dts.includes(c.expectedDtsSnippet), `${c.framework} dts should include ${c.expectedDtsSnippet}`);
+      if (c.framework !== 'react') {
+        assert.equal(dts.includes("from 'react'"), false, `${c.framework} dts must not import from react`);
+      }
+    }
   });
 });
